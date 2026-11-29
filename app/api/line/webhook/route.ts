@@ -1,5 +1,6 @@
 import { getDb } from '@/lib/db';
 import { createLineApi } from '@/lib/line';
+import { createParser } from '@/lib/parse';
 import { processWebhook, type WebhookDeps } from '@/lib/webhook';
 
 export const runtime = 'nodejs';
@@ -18,6 +19,7 @@ function buildDeps(): WebhookDeps {
     channelSecret: requireEnv('LINE_CHANNEL_SECRET'),
     db: getDb(),
     line: createLineApi(requireEnv('LINE_CHANNEL_ACCESS_TOKEN')),
+    parser: createParser(requireEnv('OPENAI_API_KEY')),
     now: () => new Date(),
   };
 }
