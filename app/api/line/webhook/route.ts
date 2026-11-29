@@ -14,19 +14,23 @@ function requireEnv(name: string): string {
   return value;
 }
 
-function buildDeps(): WebhookDeps {
-  return {
+let cached: WebhookDeps | undefined;
+
+/** 第一次收到請求時才讀環境變數並建立各個 client，之後同一個 instance 重複使用。 */
+function getDeps(): WebhookDeps {
+  cached ??= {
     channelSecret: requireEnv('LINE_CHANNEL_SECRET'),
     db: getDb(),
     line: createLineApi(requireEnv('LINE_CHANNEL_ACCESS_TOKEN')),
     parser: createParser(requireEnv('OPENAI_API_KEY')),
     now: () => new Date(),
   };
+  return cached;
 }
 
 export async function POST(request: Request): Promise<Response> {
   const rawBody = await request.text();
   const signature = request.headers.get('x-line-signature');
-  const { status } = await processWebhook(rawBody, signature, buildDeps());
+  const { status } = await processWebhook(rawBody, signature, getDeps());
   return new Response(null, { status });
 }
