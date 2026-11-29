@@ -11,18 +11,34 @@ export interface Db {
 
 let pool: Pool | undefined;
 
+/**
+ * 連線設定。雲端 Postgres 一律走 TLS、本機不用。
+ * 連線字串裡的 sslmode 會蓋掉程式給的 ssl 設定，而且不同版本的 pg 解讀不一樣，
+ * 所以先把它拿掉，由這裡統一決定。
+ */
+export function connectionConfig(connectionString: string): { connectionString: string; ssl?: { rejectUnauthorized: boolean } } {
+  const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(connectionString);
+  let cleaned = connectionString;
+  try {
+    const url = new URL(connectionString);
+    url.searchParams.delete('sslmode');
+    cleaned = url.toString();
+  } catch {
+    // 不是 URL 格式就原樣交給 pg。
+  }
+  return isLocal ? { connectionString: cleaned } : { connectionString: cleaned, ssl: { rejectUnauthorized: false } };
+}
+
 /** 以 DATABASE_URL 建立連線池。serverless 環境每個 instance 只留一條連線。 */
 export function getDb(): Db {
   if (!pool) {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new Error('缺少環境變數 DATABASE_URL');
     pool = new Pool({
-      connectionString,
+      ...connectionConfig(connectionString),
       max: 1,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 5_000,
-      // 雲端 Postgres 一律走 TLS；本機連線不需要。
-      ssl: /localhost|127\.0\.0\.1/.test(connectionString) ? undefined : { rejectUnauthorized: false },
     });
   }
   const p = pool;
