@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { processWebhook, type WebhookDeps } from '@/lib/webhook';
-import { createFakeLine, createTestDb, sign, TEST_SECRET, textEvent, type FakeLine } from './helpers';
+import { createFakeLine, createFakeParser, createTestDb, sign, TEST_SECRET, textEvent, type FakeLine } from './helpers';
 
 describe('webhook：驗簽與去重', () => {
   let db: Awaited<ReturnType<typeof createTestDb>>;
@@ -10,7 +10,7 @@ describe('webhook：驗簽與去重', () => {
   beforeEach(async () => {
     db = await createTestDb();
     line = createFakeLine();
-    deps = { db, line, channelSecret: TEST_SECRET, now: () => new Date('2026-11-30T04:00:00Z') };
+    deps = { db, line, parser: createFakeParser(), channelSecret: TEST_SECRET, now: () => new Date('2026-11-30T04:00:00Z') };
   });
   afterEach(() => db.close());
 
