@@ -11,13 +11,16 @@ import {
   ensureLedger,
   getAwaitingCustomEntry,
   getEntry,
+  getLastEntry,
   getMembers,
   insertEntry,
   listConfirmedEntries,
   listPendingEntries,
+  markDeleted,
   MAX_MEMBERS,
   setAwaitingCustom,
   setDefaultSplit,
+  updateAmount,
   type Entry,
   type Ledger,
   type Member,
@@ -27,16 +30,20 @@ import { normalizeParsed, ParseTimeoutError, UNKNOWN, type Parsed, type Parser }
 import {
   amountsMismatch,
   balanceText,
+  editedText,
   entryTitle,
+  mentionedEntryIds,
   MSG,
+  pendingReminder,
   recordedText,
+  repaymentText,
   resplitButton,
   settingsQuestion,
   splitQuestion,
   text,
   type OutMessage,
 } from './reply';
-import { allShares, computeShares, halfShares } from './split';
+import { allShares, computeShares, halfShares, rescaleShares } from './split';
 
 export type HandlerDeps = {
   db: Db;
@@ -119,7 +126,9 @@ async function handleText(
 
   const rawText = raw.trim();
   // 「設定」由程式直接比對，不經過 LLM。
-  if (rawText === '設定') return withPrefix(joinedNote, [settingsQuestion()]);
+  if (rawText === '設定') {
+    return withReminder(deps, ledgerId, members, withPrefix(joinedNote, [settingsQuestion()]));
+  }
 
   const other = members.find((m) => m.userId !== userId);
   if (!other) {
@@ -142,7 +151,7 @@ async function handleText(
 
   const ctx: Ctx = { deps, ledger, members, sender, other, today, rawText };
   const messages = await dispatch(ctx, parsed, joinedNote);
-  return withPrefix(joinedNote, messages);
+  return withReminder(deps, ledgerId, members, withPrefix(joinedNote, messages));
 }
 
 async function dispatch(ctx: Ctx, parsed: Parsed, joinedNote: string): Promise<OutMessage[]> {
@@ -153,10 +162,21 @@ async function dispatch(ctx: Ctx, parsed: Parsed, joinedNote: string): Promise<O
       return answerSplit(ctx, parsed);
     case 'balance':
       return showBalance(ctx);
+    case 'repayment':
+      return recordRepayment(ctx, parsed);
+    case 'delete_last':
+      return deleteLast(ctx);
+    case 'edit_last':
+      return editLast(ctx, parsed);
     default: {
       const awaiting = await getAwaitingCustomEntry(ctx.deps.db, ctx.ledger.id);
       if (awaiting) {
-        return [text(`我沒看懂。如果是要回答「${entryTitle(awaiting, ctx.members)}」的分法，請用像「我 300 他 180」的說法`)];
+        return [
+          text(
+            `我沒看懂。如果是要回答「${entryTitle(awaiting, ctx.members)}」的分法，請用像「我 300 他 180」的說法`,
+            awaiting.id,
+          ),
+        ];
       }
       if (joinedNote) return [text('現在可以開始記帳了，例如：晚餐 480')];
       return [text(MSG.notUnderstood)];
@@ -168,6 +188,25 @@ function withPrefix(prefix: string, messages: OutMessage[]): OutMessage[] {
   const [first, ...rest] = messages;
   if (!prefix || !first) return messages;
   return [{ ...first, text: `${prefix}\n${first.text}` }, ...rest];
+}
+
+/**
+ * 還有待確認的記錄時，在回覆最後加一行提醒。
+ * 這則回覆本身就在談的那一筆（剛問分法、正在等自訂）不重複提醒。
+ */
+async function withReminder(
+  deps: HandlerDeps,
+  ledgerId: string,
+  members: Member[],
+  messages: OutMessage[],
+): Promise<OutMessage[]> {
+  const last = messages.at(-1);
+  if (!last) return messages;
+  const mentioned = mentionedEntryIds(messages);
+  const pending = (await listPendingEntries(deps.db, ledgerId)).filter((entry) => !mentioned.has(entry.id));
+  const reminder = pendingReminder(pending, members);
+  if (!reminder) return messages;
+  return [...messages.slice(0, -1), { ...last, text: `${last.text}\n${reminder}` }];
 }
 
 // ── 記支出 ──────────────────────────────────────────────
@@ -241,7 +280,8 @@ async function answerSplit(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
     split: parsed.split,
   });
   if (!result.ok) {
-    return [text(result.reason === 'amounts_mismatch' ? amountsMismatch(target.amount) : MSG.notUnderstood)];
+    const message = result.reason === 'amounts_mismatch' ? amountsMismatch(target.amount) : MSG.notUnderstood;
+    return [text(message, target.id)];
   }
   return [text(await confirmWithShares(ctx.deps, ledger.id, target, result.shares, members, today))];
 }
@@ -274,6 +314,68 @@ async function showBalance(ctx: Ctx): Promise<OutMessage[]> {
   return [text(balanceText(balance, ctx.members))];
 }
 
+// ── 還款 ────────────────────────────────────────────────
+
+async function recordRepayment(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, ledger, members, sender, other, today } = ctx;
+  if (parsed.amount === null) return [text(MSG.notUnderstood)];
+
+  // 付款人是付出錢的那一方（預設是傳訊者），收款人是另一人。
+  const payer = parsed.payer === 'other' ? other : sender;
+  const receiver = payer === sender ? other : sender;
+  const entry = await insertEntry(deps.db, ledger.id, {
+    kind: 'repayment',
+    status: 'confirmed',
+    payerId: payer.userId,
+    amount: parsed.amount,
+    item: null,
+    category: null,
+    shares: allShares(receiver.userId, parsed.amount),
+    occurredOn: parsed.date ?? today,
+    rawText: ctx.rawText,
+    createdBy: sender.userId,
+    createdAt: deps.now(),
+  });
+  const balance = await currentBalance(deps, ledger.id, members);
+  return [text(repaymentText(entry, balance, members, today))];
+}
+
+// ── 刪除與修改上一筆 ────────────────────────────────────
+// 「上一筆」是整本帳最近一筆沒被刪除的記錄，不分是誰記的，支出與還款都算。
+
+async function deleteLast(ctx: Ctx): Promise<OutMessage[]> {
+  const { deps, ledger, members } = ctx;
+  const last = await getLastEntry(deps.db, ledger.id);
+  if (!last) return [text(MSG.nothingToDelete)];
+  await markDeleted(deps.db, ledger.id, last.id);
+  return [text(`已刪除：${entryTitle(last, members)}`)];
+}
+
+async function editLast(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, ledger, members } = ctx;
+  const amount = parsed.amount;
+  if (amount === null) return [text(MSG.notUnderstood)];
+  const last = await getLastEntry(deps.db, ledger.id);
+  if (!last) return [text(MSG.nothingToEdit)];
+
+  // 分攤依原分法重算；還沒選分法的記錄只改金額。
+  let shares: Record<string, number> | null = null;
+  if (last.shares) {
+    const nonPayerId = members.find((m) => m.userId !== last.payerId)?.userId ?? last.payerId;
+    shares = rescaleShares({
+      oldAmount: last.amount,
+      newAmount: amount,
+      shares: last.shares,
+      payerId: last.payerId,
+      nonPayerId,
+    });
+  }
+  const updated = await updateAmount(deps.db, ledger.id, last.id, amount, shares);
+  if (!updated) return [text(MSG.nothingToEdit)];
+  // 還沒選分法的那筆，回覆已經提到它，就不再重複提醒。
+  return [text(editedText(last, updated, members), last.status === 'pending' ? last.id : undefined)];
+}
+
 // ── 按鈕（postback）────────────────────────────────────
 
 const SETTING = /^setting:default_split:(half|ask)$/;
@@ -302,7 +404,7 @@ async function handlePostback(
   if (setting) {
     const value = setting[1] === 'half' ? 'half' : 'ask';
     await setDefaultSplit(deps.db, ledgerId, value);
-    return [text(value === 'half' ? MSG.settingHalf : MSG.settingAsk)];
+    return withReminder(deps, ledgerId, members, [text(value === 'half' ? MSG.settingHalf : MSG.settingAsk)]);
   }
 
   const split = SPLIT.exec(data);
@@ -317,17 +419,19 @@ async function handlePostback(
   const nonPayer = members.find((m) => m.userId !== entry.payerId);
   if (!nonPayer) return [text(MSG.entryNotFound)];
 
-  if (resplit) return [splitQuestion(entry, members, '改成怎麼分？')];
+  if (resplit) return withReminder(deps, ledgerId, members, [splitQuestion(entry, members, '改成怎麼分？')]);
 
   const choice = split?.[2];
   if (choice === 'custom') {
     await setAwaitingCustom(deps.db, ledgerId, entry.id);
-    return [text(`「${entryTitle(entry, members)}」要怎麼分？${MSG.customPrompt}`)];
+    const prompt = text(`「${entryTitle(entry, members)}」要怎麼分？${MSG.customPrompt}`, entry.id);
+    return withReminder(deps, ledgerId, members, [prompt]);
   }
   const shares =
     choice === 'half'
       ? halfShares(entry.amount, entry.payerId, nonPayer.userId)
       : allShares(choice === 'payer' ? entry.payerId : nonPayer.userId, entry.amount);
   const today = taipeiToday(deps.now());
-  return [text(await confirmWithShares(deps, ledgerId, entry, shares, members, today))];
+  const confirmed = text(await confirmWithShares(deps, ledgerId, entry, shares, members, today));
+  return withReminder(deps, ledgerId, members, [confirmed]);
 }

@@ -8,10 +8,12 @@ import { monthDay } from './dates';
  */
 export type OutButton = { label: string; data: string };
 export type OutMessage =
-  | { type: 'text'; text: string }
+  /** about：這則回覆正在談的那筆記錄的 id（用來避免待確認提醒重複提到同一筆）。 */
+  | { type: 'text'; text: string; about?: string }
   | { type: 'buttons'; text: string; buttons: OutButton[] };
 
-export const text = (t: string): OutMessage => ({ type: 'text', text: t });
+export const text = (t: string, about?: string): OutMessage =>
+  about ? { type: 'text', text: t, about } : { type: 'text', text: t };
 
 const LABEL_MAX = 20;
 const ALT_TEXT_MAX = 400;
@@ -170,4 +172,42 @@ export function balanceText(balance: Balance, members: Person[]): string {
 export function differenceText(balance: Balance, members: Person[]): string {
   if (balance.settled) return '目前差額：0，已結清';
   return `目前差額：${nameOf(members, balance.aheadId)} 多付 ${fmt(balance.amount)}`;
+}
+
+/** 修改金額的回覆：「已修改：晚餐 480 → 520，各 260」。還沒選分法的記錄沒有後半句。 */
+export function editedText(before: EntryLike, after: EntryLike, members: Person[]): string {
+  const shares = after.kind === 'expense' ? sharesText(after, members) : '';
+  return `已修改：${entryTitle(before, members)} → ${fmt(after.amount)}${shares ? `，${shares}` : ''}`;
+}
+
+/** 還款的回覆：「已記：Emily 還款 2,000。目前差額：Bob 多付 760」 */
+export function repaymentText(entry: EntryLike, balance: Balance, members: Person[], today: string): string {
+  const date = entry.occurredOn === today ? '' : `（${monthDay(entry.occurredOn)}）`;
+  return `已記：${entryTitle(entry, members)}${date}。${differenceText(balance, members)}`;
+}
+
+const REMINDER_LIST_MAX = 3;
+
+/** 「還有 1 筆沒選分法：晚餐 480」。沒有待確認時回傳空字串。 */
+export function pendingReminder(pending: EntryLike[], members: Person[]): string {
+  if (pending.length === 0) return '';
+  const titles = pending.slice(0, REMINDER_LIST_MAX).map((entry) => entryTitle(entry, members));
+  const more = pending.length > REMINDER_LIST_MAX ? ' 等' : '';
+  return `還有 ${pending.length} 筆沒選分法：${titles.join('、')}${more}`;
+}
+
+/** 這些回覆已經提到的記錄 id（按鈕資料或 about）。 */
+export function mentionedEntryIds(messages: OutMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    if (message.type === 'text') {
+      if (message.about) ids.add(message.about);
+      continue;
+    }
+    for (const button of message.buttons) {
+      const match = /^(?:split|resplit):([^:]+)/.exec(button.data);
+      if (match?.[1]) ids.add(match[1]);
+    }
+  }
+  return ids;
 }
