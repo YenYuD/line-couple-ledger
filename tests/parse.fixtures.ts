@@ -68,6 +68,10 @@ export const fixtures: Fixture[] = [
   },
   { text: '我買了球鞋 3200', expected: expense(3200, '球鞋', '日用品') },
   { text: '午餐 120 自己的', expected: expense(120, '午餐', '餐飲', { split: { type: 'sender_all' } }), note: '個人花費要明講' },
+  { text: '早上uber $221 我自己付', expected: expense(221, 'Uber', '交通', { split: { type: 'sender_all' } }), note: '「自己付」是個人花費' },
+  { text: '計程車 300 自費', expected: expense(300, '計程車', '交通', { split: { type: 'sender_all' } }) },
+  { text: '他的午餐 150 他自己付', expected: expense(150, '午餐', '餐飲', { payer: 'other', split: { type: 'other_all' } }) },
+  { text: '晚餐 900 我付', expected: expense(900, '晚餐', '餐飲'), note: '「我付」只說誰付錢，不是個人花費' },
   { text: '個人 咖啡 90', expected: expense(90, '咖啡', '餐飲', { split: { type: 'sender_all' } }) },
   {
     text: '@Bob 買了股票 50萬元 他自己的',

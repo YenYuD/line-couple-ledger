@@ -133,8 +133,9 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
    - 「他出七成」→ ratio，sender_ratio 填 0.3；「我出六成」→ ratio，sender_ratio 填 0.6
    - 「我 280 他 200」→ amounts
    - 個人花費（自己付、自己負擔，不跟對方分）要有明講才算：
-     「自己的」「我自己的」「個人」「個人花費」→ payer 填 sender，split 填 sender_all；
-     「他自己的」「${cleanName(input.otherName)} 自己的」→ payer 填 other，split 填 other_all。
+     「自己的」「我自己的」「我自己付」「自己出」「自費」「個人」「個人花費」「不用分」→ payer 填 sender，split 填 sender_all；
+     「他自己的」「他自己付」「${cleanName(input.otherName)} 自己的」→ payer 填 other，split 填 other_all。
+     注意分辨：「我付」「他付」只說了誰付錢（split 仍是 unspecified）；有「自己」兩個字（「我自己付」「他自己付」）才是個人花費。
    - 「他買了晚餐 300」「阿寶買了股票 50萬」只說了誰付錢，沒講怎麼分：payer 填 other，split 仍是 unspecified。不要因為東西看起來是個人的就自己決定分法。
 5. 金額是新台幣整數。訊息裡沒有金額的支出或還款，intent 填 unknown。
 6. 日期：沒提到填 null；「昨天」「上週五」這類說法換算成 YYYY-MM-DD。
@@ -153,6 +154,7 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
 「昨天計程車 250 他付 對半」→ {"intent":"expense","amount":250,"item":"計程車","category":"交通","payer":"other","split":{"type":"half"},"date":"${yesterday}"}
 「電影 600 我請」→ {"intent":"expense","amount":600,"item":"電影","category":"娛樂","payer":"sender","split":{"type":"sender_all"},"date":null}
 「房租 20000 我付 他出七成」→ {"intent":"expense","amount":20000,"item":"房租","category":"居住","payer":"sender","split":{"type":"ratio","sender_ratio":0.3},"date":null}
+「早上uber $221 我自己付」→ {"intent":"expense","amount":221,"item":"Uber","category":"交通","payer":"sender","split":{"type":"sender_all"},"date":null}
 「午餐 120 自己的」→ {"intent":"expense","amount":120,"item":"午餐","category":"餐飲","payer":"sender","split":{"type":"sender_all"},"date":null}
 「已還清」→ {"intent":"settle_all","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
 「我轉給他 2000」→ {"intent":"repayment","amount":2000,"item":null,"category":null,"payer":"sender","split":{"type":"unspecified"},"date":null}
