@@ -29,7 +29,7 @@ const SplitSchema = z.union([
 
 /** 同一份 schema 同時給 LLM（結構化輸出）和程式（驗證）用。 */
 export const ParsedSchema = z.object({
-  intent: z.enum(['expense', 'repayment', 'balance', 'delete_last', 'edit_last', 'split_answer', 'chat', 'unknown']),
+  intent: z.enum(['expense', 'repayment', 'balance', 'delete_last', 'edit_last', 'split_answer', 'settle_all', 'chat', 'unknown']),
   amount: z.number().nullable(),
   item: z.string().nullable(),
   category: z.enum(CATEGORIES).nullable(),
@@ -123,7 +123,7 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
 
 規則：
 1. 「我」指傳訊息的人，輸出 sender。「他」「她」「對方」「你」以及另一位成員的名字（${cleanName(input.otherName)}）指另一人，輸出 other。
-   帳本只有兩個人：句子裡出現其他人名、暱稱或綽號（例如「熊熊」「寶貝」「老公」，前面可能有 @）時，一律當作另一人，輸出 other。
+   帳本只有兩個人：句子裡出現其他人名、暱稱或綽號（例如「阿寶」「寶貝」「老公」，前面可能有 @）時，一律當作另一人，輸出 other。
    「記帳君」「分帳君」是機器人自己，不是成員。
 2. 沒提到誰付錢時，payer 填 sender。
 3. 沒提到怎麼分時，split 一律填 {"type":"unspecified"}。絕對不要自行假設對半。
@@ -132,18 +132,19 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
    - 「我請」「算我的」→ sender_all；「他請」「算他的」「幫他買」「幫他墊」→ other_all
    - 「他出七成」→ ratio，sender_ratio 填 0.3；「我出六成」→ ratio，sender_ratio 填 0.6
    - 「我 280 他 200」→ amounts
-   - 主詞是人、動詞是「買」的句子（「某人買了某物」）代表那個人買自己的東西，由他付錢也由他全額負擔：
-     「我買了…」→ payer 填 sender，split 填 sender_all；「他買了…」「${cleanName(input.otherName)} 買了…」→ payer 填 other，split 填 other_all。
-     這條只看「買」。「他付了停車費」「${cleanName(input.otherName)} 付的咖啡」只說了誰付錢，split 仍是 unspecified；「幫他買」是 sender 付錢、other_all。
-     句子裡另外講了分法時（例如「他買了晚餐 300 對半」），以講的分法為準。
+   - 個人花費（自己付、自己負擔，不跟對方分）要有明講才算：
+     「自己的」「我自己的」「個人」「個人花費」→ payer 填 sender，split 填 sender_all；
+     「他自己的」「${cleanName(input.otherName)} 自己的」→ payer 填 other，split 填 other_all。
+   - 「他買了晚餐 300」「阿寶買了股票 50萬」只說了誰付錢，沒講怎麼分：payer 填 other，split 仍是 unspecified。不要因為東西看起來是個人的就自己決定分法。
 5. 金額是新台幣整數。訊息裡沒有金額的支出或還款，intent 填 unknown。
 6. 日期：沒提到填 null；「昨天」「上週五」這類說法換算成 YYYY-MM-DD。
 7. 「還款」「還他」「轉給他」「他還我」是 repayment，payer 是付出錢的那一方。
-8. 「結算」「餘額」「誰欠誰」「差多少」是 balance。
+   沒有金額、表示全部還完的說法（「已還清」「已結清」「還清了」「全部還完了」「結清」）是 settle_all，amount 填 null。
+8. 「結算」「餘額」「誰欠誰」「差多少」是 balance（只是查詢）。
 9. 「刪掉上一筆」「剛剛那筆不算」是 delete_last；「刪掉股票那筆」「刪掉晚餐支出」這種指名項目的也是 delete_last，item 填那個項目（沒指名填 null）。
    「上一筆改成 520」是 edit_last，amount 填新金額。
 10. 訊息只有分法、沒有金額和項目（例如「對半」「我 300 他 180」）時，intent 填 split_answer。
-11. 跟記帳完全無關的閒聊、感想、問答、貼圖文字、笑聲（「今天好累」「哈哈」「xddd」「有」「它背後有串 AI 嗎」）intent 填 chat。
+11. 跟記帳完全無關的閒聊、感想、問答、貼圖文字、笑聲（「今天好累」「哈哈」「哈哈哈」「有」「這個機器人是誰做的」）intent 填 chat。
     看起來是想記帳或操作帳本，但缺資料、看不懂、或做不到（「晚餐」沒有金額、「清空所有紀錄」）時，intent 填 unknown。不確定是哪一種時填 unknown，不要猜成支出。
 12. category 只在 expense 時填，從項目推斷，推不出來填「其他」；其他 intent 填 null。
 
@@ -152,10 +153,11 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
 「昨天計程車 250 他付 對半」→ {"intent":"expense","amount":250,"item":"計程車","category":"交通","payer":"other","split":{"type":"half"},"date":"${yesterday}"}
 「電影 600 我請」→ {"intent":"expense","amount":600,"item":"電影","category":"娛樂","payer":"sender","split":{"type":"sender_all"},"date":null}
 「房租 20000 我付 他出七成」→ {"intent":"expense","amount":20000,"item":"房租","category":"居住","payer":"sender","split":{"type":"ratio","sender_ratio":0.3},"date":null}
-「他買了股票 50萬元」→ {"intent":"expense","amount":500000,"item":"股票","category":"其他","payer":"other","split":{"type":"other_all"},"date":null}
+「午餐 120 自己的」→ {"intent":"expense","amount":120,"item":"午餐","category":"餐飲","payer":"sender","split":{"type":"sender_all"},"date":null}
+「已還清」→ {"intent":"settle_all","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
 「我轉給他 2000」→ {"intent":"repayment","amount":2000,"item":null,"category":null,"payer":"sender","split":{"type":"unspecified"},"date":null}
 「現在誰欠誰」→ {"intent":"balance","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
-「熊熊買南亞科 花了300000」→ {"intent":"expense","amount":300000,"item":"南亞科","category":"其他","payer":"other","split":{"type":"other_all"},"date":null}
+「阿寶買相機 花了30000」→ {"intent":"expense","amount":30000,"item":"相機","category":"其他","payer":"other","split":{"type":"unspecified"},"date":null}
 「刪掉股票那筆」→ {"intent":"delete_last","amount":null,"item":"股票","category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
 「晚餐」→ {"intent":"unknown","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
 「今天好累」→ {"intent":"chat","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}`;

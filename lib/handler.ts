@@ -165,6 +165,8 @@ async function dispatch(ctx: Ctx, parsed: Parsed, joinedNote: string): Promise<O
       return showBalance(ctx);
     case 'repayment':
       return recordRepayment(ctx, parsed);
+    case 'settle_all':
+      return settleAll(ctx);
     case 'delete_last':
       return deleteLast(ctx, parsed);
     case 'chat':
@@ -342,6 +344,31 @@ async function recordRepayment(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> 
   });
   const balance = await currentBalance(deps, ledger.id, members);
   return [text(repaymentText(entry, balance, members, today))];
+}
+
+/**
+ * 「已還清」：金額由程式從目前差額算出來，記一筆「少付的人還給多付的人」。
+ * 誰還誰由帳本決定，跟是誰傳的訊息無關。
+ */
+async function settleAll(ctx: Ctx): Promise<OutMessage[]> {
+  const { deps, ledger, members, sender, today } = ctx;
+  const before = await currentBalance(deps, ledger.id, members);
+  if (before.settled) return [text(MSG.alreadySettled)];
+  const entry = await insertEntry(deps.db, ledger.id, {
+    kind: 'repayment',
+    status: 'confirmed',
+    payerId: before.behindId,
+    amount: before.amount,
+    item: null,
+    category: null,
+    shares: allShares(before.aheadId, before.amount),
+    occurredOn: today,
+    rawText: ctx.rawText,
+    createdBy: sender.userId,
+    createdAt: deps.now(),
+  });
+  const after = await currentBalance(deps, ledger.id, members);
+  return [text(repaymentText(entry, after, members, today))];
 }
 
 // ── 刪除與修改上一筆 ────────────────────────────────────
