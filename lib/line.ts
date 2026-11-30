@@ -1,0 +1,47 @@
+import { messagingApi } from '@line/bot-sdk';
+import { toLineMessages, type OutMessage } from './reply';
+
+/** webhook 事件裡我們會用到的欄位。LINE 的欄位不保證都在，所以全部當作可能缺少。 */
+export type LineSource = {
+  type: 'user' | 'group' | 'room' | string;
+  userId?: string;
+  groupId?: string;
+  roomId?: string;
+};
+
+export type LineEvent = {
+  type: string;
+  webhookEventId?: string;
+  replyToken?: string;
+  source?: LineSource;
+  message?: { type: string; text?: string };
+  postback?: { data?: string };
+};
+
+/** handler 需要的 LINE 能力。測試時換成假的實作，不會打到真的 LINE。 */
+export interface LineApi {
+  /** 取得群組成員的顯示名稱；拿不到時回 null。 */
+  getGroupMemberName(groupId: string, userId: string): Promise<string | null>;
+  /** 用 reply token 回覆。token 只能用一次，所以同一事件的訊息要一次送完（最多 5 則）。 */
+  reply(replyToken: string, messages: OutMessage[]): Promise<void>;
+}
+
+export function createLineApi(channelAccessToken: string): LineApi {
+  const client = new messagingApi.MessagingApiClient({ channelAccessToken });
+  return {
+    async getGroupMemberName(groupId, userId) {
+      try {
+        // GET /v2/bot/group/{groupId}/member/{userId}：對方沒加 bot 好友也拿得到。
+        const profile = await client.getGroupMemberProfile(groupId, userId);
+        return profile.displayName || null;
+      } catch (error) {
+        console.error('取得群組成員名稱失敗', error);
+        return null;
+      }
+    },
+    async reply(replyToken, messages) {
+      if (messages.length === 0) return;
+      await client.replyMessage({ replyToken, messages: toLineMessages(messages.slice(0, 5)) });
+    },
+  };
+}

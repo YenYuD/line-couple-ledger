@@ -1,0 +1,437 @@
+/**
+ * 一個 webhook 事件進來，決定要做什麼、回什麼。
+ * 這裡不直接寫 SQL（都透過 lib/ledger.ts），也不算錢（lib/split.ts、lib/balance.ts）。
+ */
+import { computeNets, summarizeBalance } from './balance';
+import { taipeiToday } from './dates';
+import type { Db } from './db';
+import {
+  addMember,
+  applyShares,
+  ensureLedger,
+  getAwaitingCustomEntry,
+  getEntry,
+  getLastEntry,
+  getMembers,
+  insertEntry,
+  listConfirmedEntries,
+  listPendingEntries,
+  markDeleted,
+  MAX_MEMBERS,
+  setAwaitingCustom,
+  setDefaultSplit,
+  updateAmount,
+  type Entry,
+  type Ledger,
+  type Member,
+} from './ledger';
+import type { LineApi, LineEvent } from './line';
+import { normalizeParsed, ParseTimeoutError, UNKNOWN, type Parsed, type Parser } from './parse';
+import {
+  amountsMismatch,
+  balanceText,
+  editedText,
+  entryTitle,
+  mentionedEntryIds,
+  MSG,
+  pendingReminder,
+  recordedText,
+  repaymentText,
+  resplitButton,
+  settingsQuestion,
+  splitQuestion,
+  text,
+  type OutMessage,
+} from './reply';
+import { allShares, computeShares, halfShares, rescaleShares } from './split';
+
+export type HandlerDeps = {
+  db: Db;
+  line: LineApi;
+  parser: Parser;
+  now: () => Date;
+};
+
+/** 超過這個長度的訊息不送去解析：記帳訊息不會這麼長，也避免貼上長文時白花 LLM 費用。 */
+const MAX_TEXT_LENGTH = 300;
+
+/** 處理一則文字訊息時共用的資料。 */
+type Ctx = {
+  deps: HandlerDeps;
+  ledger: Ledger;
+  members: Member[];
+  sender: Member;
+  other: Member;
+  today: string;
+  rawText: string;
+};
+
+export async function handleEvent(event: LineEvent, deps: HandlerDeps): Promise<OutMessage[]> {
+  const source = event.source;
+  if (source?.type !== 'group' || !source.groupId) {
+    // bot 只在群組裡記帳；私訊（或加好友）時回覆使用說明，不建立帳本。
+    return event.type === 'message' || event.type === 'follow' ? [text(MSG.outsideGroup)] : [];
+  }
+  const ledgerId = source.groupId;
+
+  switch (event.type) {
+    case 'join':
+      await ensureLedger(deps.db, ledgerId);
+      return [settingsQuestion()];
+    case 'message':
+      if (event.message?.type !== 'text' || !event.message.text) return [];
+      return handleText(deps, ledgerId, source.userId, event.message.text);
+    case 'postback':
+      return handlePostback(deps, ledgerId, source.userId, event.postback?.data ?? '');
+    default:
+      return [];
+  }
+}
+
+// ── 成員登記 ────────────────────────────────────────────
+
+type Registration = { status: 'member' | 'joined' | 'full'; members: Member[] };
+
+/** 第一次看到某個 userId 時取得顯示名稱並登記。帳本已有兩人時不登記第三人。 */
+async function registerMember(deps: HandlerDeps, ledgerId: string, userId: string): Promise<Registration> {
+  const members = await getMembers(deps.db, ledgerId);
+  if (members.some((m) => m.userId === userId)) return { status: 'member', members };
+  if (members.length >= MAX_MEMBERS) return { status: 'full', members };
+
+  const fetched = await deps.line.getGroupMemberName(ledgerId, userId);
+  const displayName = fetched?.trim() || `成員${members.length + 1}`;
+  const added = await addMember(deps.db, ledgerId, { userId, displayName }, deps.now());
+  const after = await getMembers(deps.db, ledgerId);
+  if (!after.some((m) => m.userId === userId)) return { status: 'full', members: after };
+  return { status: added ? 'joined' : 'member', members: after };
+}
+
+// ── 文字訊息 ────────────────────────────────────────────
+
+async function handleText(
+  deps: HandlerDeps,
+  ledgerId: string,
+  userId: string | undefined,
+  raw: string,
+): Promise<OutMessage[]> {
+  const ledger = await ensureLedger(deps.db, ledgerId);
+  if (!userId) return [text(MSG.noSender)];
+
+  const registration = await registerMember(deps, ledgerId, userId);
+  if (registration.status === 'full') return [text(MSG.onlyTwo)];
+  const { members } = registration;
+  const sender = members.find((m) => m.userId === userId);
+  if (!sender) return [text(MSG.noSender)];
+  const joinedNote = registration.status === 'joined' ? `已把 ${sender.displayName} 加入帳本。` : '';
+
+  const rawText = raw.trim();
+  // 「設定」由程式直接比對，不經過 LLM。
+  if (rawText === '設定') {
+    return withReminder(deps, ledgerId, members, withPrefix(joinedNote, [settingsQuestion()]));
+  }
+
+  const other = members.find((m) => m.userId !== userId);
+  if (!other) {
+    // 分帳需要知道另一個人是誰，而 bot 只能在成員傳訊息時認識他。
+    return [text(`${joinedNote}還差一位：請另一位成員也在群組傳一則訊息，我就能開始記帳。`)];
+  }
+
+  const today = taipeiToday(deps.now());
+  let parsed: Parsed = UNKNOWN;
+  if (rawText.length <= MAX_TEXT_LENGTH) {
+    try {
+      // LLM 只收到訊息文字、今天的日期、另一位成員的顯示名稱。
+      const output = await deps.parser.parse({ text: rawText, today, otherName: other.displayName });
+      parsed = normalizeParsed(output);
+    } catch (error) {
+      if (error instanceof ParseTimeoutError) return [text(MSG.timeout)];
+      throw error;
+    }
+  }
+
+  const ctx: Ctx = { deps, ledger, members, sender, other, today, rawText };
+  const messages = await dispatch(ctx, parsed, joinedNote);
+  return withReminder(deps, ledgerId, members, withPrefix(joinedNote, messages));
+}
+
+async function dispatch(ctx: Ctx, parsed: Parsed, joinedNote: string): Promise<OutMessage[]> {
+  switch (parsed.intent) {
+    case 'expense':
+      return recordExpense(ctx, parsed);
+    case 'split_answer':
+      return answerSplit(ctx, parsed);
+    case 'balance':
+      return showBalance(ctx);
+    case 'repayment':
+      return recordRepayment(ctx, parsed);
+    case 'delete_last':
+      return deleteLast(ctx);
+    case 'edit_last':
+      return editLast(ctx, parsed);
+    default: {
+      const awaiting = await getAwaitingCustomEntry(ctx.deps.db, ctx.ledger.id);
+      if (awaiting) {
+        return [
+          text(
+            `我沒看懂。如果是要回答「${entryTitle(awaiting, ctx.members)}」的分法，請用像「我 300 他 180」的說法`,
+            awaiting.id,
+          ),
+        ];
+      }
+      if (joinedNote) return [text('現在可以開始記帳了，例如：晚餐 480')];
+      return [text(MSG.notUnderstood)];
+    }
+  }
+}
+
+function withPrefix(prefix: string, messages: OutMessage[]): OutMessage[] {
+  const [first, ...rest] = messages;
+  if (!prefix || !first) return messages;
+  return [{ ...first, text: `${prefix}\n${first.text}` }, ...rest];
+}
+
+/**
+ * 還有待確認的記錄時，在回覆最後加一行提醒。
+ * 這則回覆本身就在談的那一筆（剛問分法、正在等自訂）不重複提醒。
+ */
+async function withReminder(
+  deps: HandlerDeps,
+  ledgerId: string,
+  members: Member[],
+  messages: OutMessage[],
+): Promise<OutMessage[]> {
+  const last = messages.at(-1);
+  if (!last) return messages;
+  const mentioned = mentionedEntryIds(messages);
+  const pending = (await listPendingEntries(deps.db, ledgerId)).filter((entry) => !mentioned.has(entry.id));
+  const reminder = pendingReminder(pending, members);
+  if (!reminder) return messages;
+  return [...messages.slice(0, -1), { ...last, text: `${last.text}\n${reminder}` }];
+}
+
+// ── 記支出 ──────────────────────────────────────────────
+
+async function recordExpense(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, ledger, members, sender, other, today } = ctx;
+  const amount = parsed.amount;
+  if (amount === null) return [text(MSG.notUnderstood)];
+
+  const payerId = parsed.payer === 'other' ? other.userId : sender.userId;
+  const nonPayerId = payerId === sender.userId ? other.userId : sender.userId;
+  const base = {
+    kind: 'expense' as const,
+    payerId,
+    amount,
+    item: parsed.item,
+    category: parsed.category ?? '其他',
+    occurredOn: parsed.date ?? today,
+    rawText: ctx.rawText,
+    createdBy: sender.userId,
+    createdAt: deps.now(),
+  };
+
+  if (parsed.split.type === 'unspecified') {
+    if (ledger.defaultSplit === 'half') {
+      // 帳本設為一律對半：直接記成對半，回覆附「改分法」按鈕。
+      const entry = await insertEntry(deps.db, ledger.id, {
+        ...base,
+        status: 'confirmed',
+        shares: halfShares(amount, payerId, nonPayerId),
+      });
+      return [{ type: 'buttons', text: recordedText(entry, members, today), buttons: [resplitButton(entry.id)] }];
+    }
+    // 每次問（或還沒選）：先存成待確認，不計入差額。
+    const entry = await insertEntry(deps.db, ledger.id, { ...base, status: 'pending', shares: null });
+    return [splitQuestion(entry, members)];
+  }
+
+  const result = computeShares({
+    amount,
+    payerId,
+    senderId: sender.userId,
+    otherId: other.userId,
+    split: parsed.split,
+  });
+  if (!result.ok) {
+    return [text(result.reason === 'amounts_mismatch' ? amountsMismatch(amount) : MSG.notUnderstood)];
+  }
+  const entry = await insertEntry(deps.db, ledger.id, { ...base, status: 'confirmed', shares: result.shares });
+  return [text(recordedText(entry, members, today))];
+}
+
+// ── 只講了分法：套用到待確認的那一筆 ──────────────────────
+
+async function answerSplit(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, ledger, members, sender, other, today } = ctx;
+  if (parsed.split.type === 'unspecified') return [text(MSG.notUnderstood)];
+
+  // 先找正在等自訂分法的那一筆；沒有的話套用到最近一筆待確認。
+  const target =
+    (await getAwaitingCustomEntry(deps.db, ledger.id)) ??
+    (await listPendingEntries(deps.db, ledger.id)).at(-1);
+  if (!target) return [text(MSG.noPending)];
+
+  // 這裡的「我／他」是講分法的這個人，不一定是當初記帳或付款的人。
+  const result = computeShares({
+    amount: target.amount,
+    payerId: target.payerId,
+    senderId: sender.userId,
+    otherId: other.userId,
+    split: parsed.split,
+  });
+  if (!result.ok) {
+    const message = result.reason === 'amounts_mismatch' ? amountsMismatch(target.amount) : MSG.notUnderstood;
+    return [text(message, target.id)];
+  }
+  return [text(await confirmWithShares(ctx.deps, ledger.id, target, result.shares, members, today))];
+}
+
+async function confirmWithShares(
+  deps: HandlerDeps,
+  ledgerId: string,
+  target: Entry,
+  shares: Record<string, number>,
+  members: Member[],
+  today: string,
+): Promise<string> {
+  const updated = await applyShares(deps.db, ledgerId, target.id, shares);
+  if (!updated) return MSG.entryNotFound;
+  const lead = target.status === 'confirmed' ? '已修改分法' : '已記';
+  return recordedText(updated, members, today, lead);
+}
+
+// ── 結算 ────────────────────────────────────────────────
+
+async function currentBalance(deps: HandlerDeps, ledgerId: string, members: Member[]) {
+  const [a, b] = members;
+  if (!a || !b) return { settled: true } as const;
+  const entries = await listConfirmedEntries(deps.db, ledgerId);
+  return summarizeBalance(computeNets(entries), [a.userId, b.userId]);
+}
+
+async function showBalance(ctx: Ctx): Promise<OutMessage[]> {
+  const balance = await currentBalance(ctx.deps, ctx.ledger.id, ctx.members);
+  return [text(balanceText(balance, ctx.members))];
+}
+
+// ── 還款 ────────────────────────────────────────────────
+
+async function recordRepayment(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, ledger, members, sender, other, today } = ctx;
+  if (parsed.amount === null) return [text(MSG.notUnderstood)];
+
+  // 付款人是付出錢的那一方（預設是傳訊者），收款人是另一人。
+  const payer = parsed.payer === 'other' ? other : sender;
+  const receiver = payer === sender ? other : sender;
+  const entry = await insertEntry(deps.db, ledger.id, {
+    kind: 'repayment',
+    status: 'confirmed',
+    payerId: payer.userId,
+    amount: parsed.amount,
+    item: null,
+    category: null,
+    shares: allShares(receiver.userId, parsed.amount),
+    occurredOn: parsed.date ?? today,
+    rawText: ctx.rawText,
+    createdBy: sender.userId,
+    createdAt: deps.now(),
+  });
+  const balance = await currentBalance(deps, ledger.id, members);
+  return [text(repaymentText(entry, balance, members, today))];
+}
+
+// ── 刪除與修改上一筆 ────────────────────────────────────
+// 「上一筆」是整本帳最近一筆沒被刪除的記錄，不分是誰記的，支出與還款都算。
+
+async function deleteLast(ctx: Ctx): Promise<OutMessage[]> {
+  const { deps, ledger, members } = ctx;
+  const last = await getLastEntry(deps.db, ledger.id);
+  if (!last) return [text(MSG.nothingToDelete)];
+  await markDeleted(deps.db, ledger.id, last.id);
+  return [text(`已刪除：${entryTitle(last, members)}`)];
+}
+
+async function editLast(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, ledger, members } = ctx;
+  const amount = parsed.amount;
+  if (amount === null) return [text(MSG.notUnderstood)];
+  const last = await getLastEntry(deps.db, ledger.id);
+  if (!last) return [text(MSG.nothingToEdit)];
+
+  // 分攤依原分法重算；還沒選分法的記錄只改金額。
+  let shares: Record<string, number> | null = null;
+  if (last.shares) {
+    const nonPayerId = members.find((m) => m.userId !== last.payerId)?.userId ?? last.payerId;
+    shares = rescaleShares({
+      oldAmount: last.amount,
+      newAmount: amount,
+      shares: last.shares,
+      payerId: last.payerId,
+      nonPayerId,
+    });
+  }
+  const updated = await updateAmount(deps.db, ledger.id, last.id, amount, shares);
+  if (!updated) return [text(MSG.nothingToEdit)];
+  // 還沒選分法的那筆，回覆已經提到它，就不再重複提醒。
+  return [text(editedText(last, updated, members), last.status === 'pending' ? last.id : undefined)];
+}
+
+// ── 按鈕（postback）────────────────────────────────────
+
+const SETTING = /^setting:default_split:(half|ask)$/;
+const SPLIT = /^split:([^:]+):(half|payer|other|custom)$/;
+const RESPLIT = /^resplit:([^:]+)$/;
+
+async function handlePostback(
+  deps: HandlerDeps,
+  ledgerId: string,
+  userId: string | undefined,
+  data: string,
+): Promise<OutMessage[]> {
+  await ensureLedger(deps.db, ledgerId);
+
+  // postback 不一定帶 userId，所以按鈕的處理都不依賴「是誰點的」。有帶的話順便登記成員。
+  let members: Member[];
+  if (userId) {
+    const registration = await registerMember(deps, ledgerId, userId);
+    if (registration.status === 'full') return [text(MSG.onlyTwo)];
+    members = registration.members;
+  } else {
+    members = await getMembers(deps.db, ledgerId);
+  }
+
+  const setting = SETTING.exec(data);
+  if (setting) {
+    const value = setting[1] === 'half' ? 'half' : 'ask';
+    await setDefaultSplit(deps.db, ledgerId, value);
+    return withReminder(deps, ledgerId, members, [text(value === 'half' ? MSG.settingHalf : MSG.settingAsk)]);
+  }
+
+  const split = SPLIT.exec(data);
+  const resplit = RESPLIT.exec(data);
+  const entryId = split?.[1] ?? resplit?.[1];
+  if (!entryId) return [];
+
+  // 用群組的 ledgerId 去查：別的帳本的 entry id 在這裡查不到。
+  const entry = await getEntry(deps.db, ledgerId, entryId);
+  if (!entry || entry.kind !== 'expense') return [text(MSG.entryNotFound)];
+  if (entry.status === 'deleted') return [text(`這筆已經刪除了：${entryTitle(entry, members)}`)];
+  const nonPayer = members.find((m) => m.userId !== entry.payerId);
+  if (!nonPayer) return [text(MSG.entryNotFound)];
+
+  if (resplit) return withReminder(deps, ledgerId, members, [splitQuestion(entry, members, '改成怎麼分？')]);
+
+  const choice = split?.[2];
+  if (choice === 'custom') {
+    await setAwaitingCustom(deps.db, ledgerId, entry.id);
+    const prompt = text(`「${entryTitle(entry, members)}」要怎麼分？${MSG.customPrompt}`, entry.id);
+    return withReminder(deps, ledgerId, members, [prompt]);
+  }
+  const shares =
+    choice === 'half'
+      ? halfShares(entry.amount, entry.payerId, nonPayer.userId)
+      : allShares(choice === 'payer' ? entry.payerId : nonPayer.userId, entry.amount);
+  const today = taipeiToday(deps.now());
+  const confirmed = text(await confirmWithShares(deps, ledgerId, entry, shares, members, today));
+  return withReminder(deps, ledgerId, members, [confirmed]);
+}
