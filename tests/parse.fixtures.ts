@@ -56,6 +56,13 @@ export const fixtures: Fixture[] = [
   },
   { text: '幫他買耳機 1200', expected: expense(1200, '耳機', '日用品', { split: { type: 'other_all' } }) },
   { text: '高鐵 2980 算他的', expected: expense(2980, '高鐵', '交通', { split: { type: 'other_all' } }) },
+  {
+    text: '@Bob 買了股票 50萬元',
+    expected: expense(500000, '股票', '其他', { payer: 'other', split: { type: 'other_all' } }),
+    note: '「某人買了 X」：他付、他全額負擔',
+  },
+  { text: '我買了球鞋 3200', expected: expense(3200, '球鞋', '日用品', { split: { type: 'sender_all' } }) },
+  { text: '他買了晚餐 300 對半', expected: expense(300, '晚餐', '餐飲', { payer: 'other', split: { type: 'half' } }), note: '有講分法就照講的' },
   { text: '飲料 65', expected: expense(65, '飲料', '餐飲'), note: '沒講分法：一定要是 unspecified' },
 
   // 修正
