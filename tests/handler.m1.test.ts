@@ -405,7 +405,12 @@ describe('看不懂、逾時與 LLM 輸出驗證', () => {
 
   it('LLM 只收到訊息文字、今天的日期、另一位成員的顯示名稱', async () => {
     await s.send(EMILY, '晚餐 480 對半');
-    expect(s.parser.calls.at(-1)).toEqual({ text: '晚餐 480 對半', today: '2026-11-30', otherName: 'Bob' });
+    expect(s.parser.calls.at(-1)).toEqual({
+      text: '晚餐 480 對半',
+      today: '2026-11-30',
+      otherName: 'Bob',
+      senderName: 'Emily',
+    });
     expect(JSON.stringify(s.parser.calls)).not.toMatch(/U-emily|U-bob|G1/);
   });
 

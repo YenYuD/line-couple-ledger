@@ -3,7 +3,7 @@
  * 其他程式只認得 Parser 介面與 Parsed 型別。
  *
  * LLM 不算錢、不碰資料庫，也拿不到 userId 或 groupId；
- * 它只收到訊息文字、今天的日期，和另一位成員的顯示名稱。
+ * 它只收到訊息文字、今天的日期，和兩位成員的顯示名稱。
  */
 import OpenAI from 'openai';
 import { zodTextFormat } from 'openai/helpers/zod';
@@ -61,6 +61,8 @@ export type ParseInput = {
   today: string;
   /** 另一位成員的顯示名稱 */
   otherName: string;
+  /** 傳訊者自己的顯示名稱。有人會用名字稱呼自己（「Emily 轉了 450 給 Bob」）。 */
+  senderName: string;
 };
 
 export interface Parser {
@@ -113,7 +115,7 @@ function cleanName(name: string): string {
   return name.replace(/[\r\n"「」{}]/g, ' ').trim().slice(0, 30) || '另一位成員';
 }
 
-export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): string {
+export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName' | 'senderName'>): string {
   const yesterday = addDays(input.today, -1);
   return `你是一個記帳訊息解析器。使用者是一對共用帳本的伴侶，會在 LINE 群組裡用口語記錄共同支出。
 把使用者的訊息轉成指定的 JSON 結構，只輸出 JSON，不要輸出其他文字。
@@ -122,8 +124,9 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
 今天是 ${input.today}（時區 Asia/Taipei）。
 
 規則：
-1. 「我」指傳訊息的人，輸出 sender。「他」「她」「對方」「你」以及另一位成員的名字（${cleanName(input.otherName)}）指另一人，輸出 other。
-   帳本只有兩個人：句子裡出現其他人名、暱稱或綽號（例如「阿寶」「寶貝」「老公」，前面可能有 @）時，一律當作另一人，輸出 other。
+1. 「我」以及傳訊者自己的名字（${cleanName(input.senderName)}）指傳訊息的人，輸出 sender。「他」「她」「對方」「你」以及另一位成員的名字（${cleanName(input.otherName)}）指另一人，輸出 other。
+   名字可能只寫一部分或加 @（例如只寫姓、只寫英文名），對得上誰就是誰。
+   帳本只有兩個人：句子裡出現這兩個名字以外的人名、暱稱或綽號（例如「阿寶」「寶貝」「老公」，前面可能有 @）時，一律當作另一人，輸出 other。
    「記帳君」「分帳君」是機器人自己，不是成員。
 2. 沒提到誰付錢時，payer 填 sender。
 3. 沒提到怎麼分時，split 一律填 {"type":"unspecified"}。絕對不要自行假設對半。
@@ -139,7 +142,7 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
    - 「他買了晚餐 300」「阿寶買了股票 50萬」只說了誰付錢，沒講怎麼分：payer 填 other，split 仍是 unspecified。不要因為東西看起來是個人的就自己決定分法。
 5. 金額是新台幣整數。訊息裡沒有金額的支出或還款，intent 填 unknown。
 6. 日期：沒提到填 null；「昨天」「上週五」這類說法換算成 YYYY-MM-DD。
-7. 「還款」「還他」「轉給他」「他還我」是 repayment，payer 是付出錢的那一方。
+7. 「還款」「還他」「轉給他」「他還我」是 repayment，payer 是付出錢的那一方：「甲 轉了 450 給 乙」的 payer 是甲。
    沒有金額、表示全部還完的說法（「已還清」「已結清」「還清了」「全部還完了」「結清」）是 settle_all，amount 填 null。
 8. 「結算」「餘額」「誰欠誰」「差多少」是 balance（只是查詢）。
 9. 「刪掉上一筆」「剛剛那筆不算」是 delete_last；「刪掉股票那筆」「刪掉晚餐支出」這種指名項目的也是 delete_last，item 填那個項目（沒指名填 null）。
@@ -157,6 +160,7 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName'>): str
 「早上uber $221 我自己付」→ {"intent":"expense","amount":221,"item":"Uber","category":"交通","payer":"sender","split":{"type":"sender_all"},"date":null}
 「午餐 120 自己的」→ {"intent":"expense","amount":120,"item":"午餐","category":"餐飲","payer":"sender","split":{"type":"sender_all"},"date":null}
 「已還清」→ {"intent":"settle_all","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
+「${cleanName(input.senderName)} 轉了 450 給 ${cleanName(input.otherName)}」→ {"intent":"repayment","amount":450,"item":null,"category":null,"payer":"sender","split":{"type":"unspecified"},"date":null}
 「我轉給他 2000」→ {"intent":"repayment","amount":2000,"item":null,"category":null,"payer":"sender","split":{"type":"unspecified"},"date":null}
 「現在誰欠誰」→ {"intent":"balance","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
 「阿寶買相機 花了30000」→ {"intent":"expense","amount":30000,"item":"相機","category":"其他","payer":"other","split":{"type":"unspecified"},"date":null}
