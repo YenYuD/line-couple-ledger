@@ -141,8 +141,13 @@ async function handleText(
   let parsed: Parsed = CHAT;
   if (rawText.length <= MAX_TEXT_LENGTH) {
     try {
-      // LLM 只收到訊息文字、今天的日期、另一位成員的顯示名稱。
-      const output = await deps.parser.parse({ text: rawText, today, otherName: other.displayName });
+      // LLM 只收到訊息文字、今天的日期、兩位成員的顯示名稱。
+      const output = await deps.parser.parse({
+        text: rawText,
+        today,
+        otherName: other.displayName,
+        senderName: sender.displayName,
+      });
       parsed = normalizeParsed(output);
     } catch (error) {
       if (error instanceof ParseTimeoutError) return [text(MSG.timeout)];

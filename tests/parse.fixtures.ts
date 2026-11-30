@@ -6,13 +6,14 @@
  * 2. `npm run eval:parse` 用真的模型跑一次，檢查 prompt 或模型有沒有退步。
  *    改 prompt、換模型，或試用時發現解析錯誤，就把那則訊息加進來重跑。
  *
- * 所有期望值都以 FIXTURE_TODAY 為「今天」，另一位成員叫 FIXTURE_OTHER_NAME。
+ * 所有期望值都以 FIXTURE_TODAY 為「今天」，傳訊者叫 FIXTURE_SENDER_NAME，另一位成員叫 FIXTURE_OTHER_NAME。
  */
 import type { Parsed } from '@/lib/parse';
 
 /** 2026-11-30 是星期一。 */
 export const FIXTURE_TODAY = '2026-11-30';
 export const FIXTURE_OTHER_NAME = 'Bob';
+export const FIXTURE_SENDER_NAME = 'Emily 小瑜';
 
 export type Fixture = { text: string; expected: Parsed; note?: string };
 
@@ -68,6 +69,11 @@ export const fixtures: Fixture[] = [
   },
   { text: '我買了球鞋 3200', expected: expense(3200, '球鞋', '日用品') },
   { text: '午餐 120 自己的', expected: expense(120, '午餐', '餐飲', { split: { type: 'sender_all' } }), note: '個人花費要明講' },
+  { text: '早上uber $221 我自己付', expected: expense(221, 'Uber', '交通', { split: { type: 'sender_all' } }), note: '「自己付」是個人花費' },
+  { text: '計程車 300 自費', expected: expense(300, '計程車', '交通', { split: { type: 'sender_all' } }) },
+  { text: '他的午餐 150 他自己付', expected: expense(150, '午餐', '餐飲', { payer: 'other', split: { type: 'other_all' } }) },
+  { text: '晚餐 900 我付', expected: expense(900, '晚餐', '餐飲'), note: '「我付」只說誰付錢，不是個人花費' },
+  { text: '小瑜付的早餐 85', expected: expense(85, '早餐', '餐飲'), note: '用名字稱呼自己' },
   { text: '個人 咖啡 90', expected: expense(90, '咖啡', '餐飲', { split: { type: 'sender_all' } }) },
   {
     text: '@Bob 買了股票 50萬元 他自己的',
@@ -90,6 +96,12 @@ export const fixtures: Fixture[] = [
   { text: '我轉給他 2000', expected: simple('repayment', { amount: 2000, payer: 'sender' }) },
   { text: '已還清', expected: simple('settle_all'), note: '金額由程式從差額算' },
   { text: '已結清', expected: simple('settle_all') },
+  {
+    text: 'Emily 小瑜 轉了 45000 給 Bob',
+    expected: simple('repayment', { amount: 45000, payer: 'sender' }),
+    note: '用名字稱呼自己',
+  },
+  { text: 'Bob 轉了 300 給 Emily', expected: simple('repayment', { amount: 300, payer: 'other' }), note: '名字只寫一部分' },
   { text: '他還我 500', expected: simple('repayment', { amount: 500, payer: 'other' }) },
 
   // 只講分法

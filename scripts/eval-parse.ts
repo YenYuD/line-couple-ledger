@@ -8,7 +8,7 @@
  * 項目名稱與分類只列出差異，不算失敗（「耳機」算日用品還是其他都說得通）。
  */
 import { createParser, normalizeParsed, type Parsed } from '../lib/parse';
-import { FIXTURE_OTHER_NAME, FIXTURE_TODAY, fixtures } from '../tests/parse.fixtures';
+import { FIXTURE_OTHER_NAME, FIXTURE_SENDER_NAME, FIXTURE_TODAY, fixtures } from '../tests/parse.fixtures';
 
 function strictDiffs(expected: Parsed, actual: Parsed): string[] {
   const diffs: string[] = [];
@@ -60,7 +60,7 @@ async function main() {
     const started = Date.now();
     let actual: Parsed;
     try {
-      const raw = await parser.parse({ text: fixture.text, today: FIXTURE_TODAY, otherName: FIXTURE_OTHER_NAME });
+      const raw = await parser.parse({ text: fixture.text, today: FIXTURE_TODAY, otherName: FIXTURE_OTHER_NAME, senderName: FIXTURE_SENDER_NAME });
       actual = normalizeParsed(raw);
     } catch (error) {
       failed += 1;
