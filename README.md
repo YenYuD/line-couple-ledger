@@ -1,10 +1,10 @@
-# 分帳君
+# 記帳君 - Line 記帳機器人
+<img width="720" height="585" alt="個人檔案背景圖（搭配 B）@2x" src="https://github.com/user-attachments/assets/ffa3925e-3369-4044-a80e-e31ddce9f60f" />
 
 加進 LINE 群組的記帳 bot：兩個人用口語記共同支出，bot 追蹤誰墊了多少，傳「結算」時回答差額。
 
 - 完整規格：[`docs/spec.md`](docs/spec.md)
 - 規格之後定的事與工作方式：[`CLAUDE.md`](CLAUDE.md)
-- 實作時做的決定與原因：[`docs/decisions.md`](docs/decisions.md)
 
 ## 怎麼用
 
