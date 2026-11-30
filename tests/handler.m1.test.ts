@@ -12,7 +12,7 @@ afterEach(() => s.close());
 describe('初始設定', () => {
   it('bot 被加進群組時建立帳本並詢問預設分法', async () => {
     const reply = await s.join();
-    expect(reply).toEqual([
+    expect(reply).toMatchObject([
       {
         type: 'buttons',
         text: '沒講怎麼分的時候，要怎麼處理？',
@@ -190,7 +190,7 @@ describe('沒講分法：帳本設為「每次問我」或還沒選', () => {
     const reply = await s.send(EMILY, '晚餐 480');
     const [entry] = await s.entries();
     expect(entry).toMatchObject({ status: 'pending', shares: null, amount: 480, payer_id: EMILY });
-    expect(reply).toEqual([
+    expect(reply).toMatchObject([
       {
         type: 'buttons',
         text: '晚餐 480，Emily 付。怎麼分？',
@@ -290,21 +290,62 @@ describe('沒講分法：帳本設為「一律對半」', () => {
     await s.bothSayHi();
   });
 
-  it('直接記成對半、已確認，回覆附「改分法」按鈕', async () => {
+  it('直接記成對半、已確認，回覆附「改分法」「刪除」按鈕', async () => {
     const reply = await s.send(EMILY, '晚餐 480');
     const [entry] = await s.entries();
     expect(entry).toMatchObject({ status: 'confirmed', shares: { [EMILY]: 240, [BOB]: 240 } });
-    expect(reply).toEqual([
+    expect(reply).toMatchObject([
       {
         type: 'buttons',
         text: '已記：晚餐 480\nEmily 付，各 240',
-        buttons: [{ label: '改分法', data: `resplit:${entry?.id}` }],
+        buttons: [
+          { label: '改分法', data: `resplit:${entry?.id}` },
+          { label: '刪除', data: `delete:${entry?.id}:ask` },
+        ],
+        card: {
+          kind: 'entry',
+          status: '已記下',
+          item: '晚餐',
+          amount: 480,
+          rows: [
+            { label: '付款', value: 'Emily' },
+            { label: '分法', value: '各 240' },
+          ],
+        },
       },
     ]);
   });
 
-  it('有講分法時不附「改分法」按鈕', async () => {
-    expect(await s.send(EMILY, '電影 600 我請')).toEqual([{ type: 'text', text: '已記：電影 600\nEmily 付，算 Emily 的' }]);
+  it('有講分法時也是卡片，一樣可以改分法和刪除', async () => {
+    const reply = await s.send(EMILY, '電影 600 我請');
+    expect(texts(reply)).toEqual(['已記：電影 600\nEmily 付，算 Emily 的']);
+    expect(buttonData(reply, '改分法')).toMatch(/^resplit:/);
+    expect(buttonData(reply, '刪除')).toMatch(/^delete:.+:ask$/);
+  });
+
+  it('點卡片上的「刪除」：先問一次，確定後才刪；重複點不會出錯', async () => {
+    const reply = await s.send(EMILY, '晚餐 480');
+    const ask = await s.tap(buttonData(reply, '刪除'));
+    expect(texts(ask)).toEqual(['要刪除「晚餐 480」嗎？']);
+    expect(await s.entries()).toMatchObject([{ status: 'confirmed' }]);
+    expect(texts(await s.tap(buttonData(ask, '確定刪除')))).toEqual(['已刪除：晚餐 480']);
+    expect(await s.entries()).toMatchObject([{ status: 'deleted' }]);
+    expect(texts(await s.tap(buttonData(ask, '確定刪除')))).toEqual(['這筆已經刪除了：晚餐 480']);
+    expect(texts(await s.tap(buttonData(reply, '刪除')))).toEqual(['這筆已經刪除了：晚餐 480']);
+    expect(texts(await s.send(EMILY, '結算'))).toEqual(['結算：目前沒有差額，不用轉帳']);
+  });
+
+  it('別的群組的刪除按鈕在這裡無效', async () => {
+    const reply = await s.send(EMILY, '晚餐 480');
+    const other = await createScenario({ groupId: 'G2' });
+    try {
+      await other.bothSayHi();
+      const data = buttonData(reply, '刪除').replace(':ask', ':yes');
+      expect(texts(await other.tap(data))).toEqual([MSG.entryNotFound]);
+      expect(await s.entries()).toMatchObject([{ status: 'confirmed' }]);
+    } finally {
+      await other.close();
+    }
   });
 
   it('點「改分法」→ 四個選項 → 選了就改掉這筆的分法', async () => {
@@ -476,6 +517,71 @@ describe('轉成 LINE 訊息物件', () => {
     expect(json).toContain('"type":"postback"');
     expect(json).not.toContain('displayText');
     expect(json).not.toContain('quickReply');
+  });
+
+  it('記帳卡：金額、付款、分法都在卡片上，加入帳本的提示與待確認提醒用小字', async () => {
+    await s.bothSayHi();
+    await s.send(EMILY, '飲料 65'); // 還沒選分法 → 之後的回覆會帶提醒
+    const reply = await s.send(EMILY, '電影 600 我請');
+    const [message] = toLineMessages(reply);
+    const json = JSON.stringify(message);
+    expect(message).toMatchObject({ type: 'flex', altText: '已記：電影 600\nEmily 付，算 Emily 的\n還有 1 筆沒選分法：飲料 65' });
+    for (const piece of ['已記下', '電影', 'NT$600', '付款', '算 Emily 的', '還有 1 筆沒選分法：飲料 65', '改分法', '刪除']) {
+      expect(json).toContain(piece);
+    }
+    expect(json).not.toContain('displayText');
+  });
+
+  it('結算卡：比例條、誰轉給誰、標記已還款', async () => {
+    await s.bothSayHi();
+    await s.tap('setting:default_split:half');
+    await s.send(EMILY, '晚餐 480');
+    await s.send(BOB, '飲料 65');
+    await s.send(EMILY, '午餐 120 自己的'); // 個人花費不算進共同支出
+    const reply = await s.send(EMILY, '結算');
+    expect(reply).toMatchObject([
+      {
+        text: '結算：Emily 多付 208。Bob 轉 208 給 Emily 即可結清',
+        buttons: [{ label: '標記已還款', data: `settle:208:${BOB}` }],
+        card: {
+          kind: 'settle',
+          subtitle: '共同支出 NT$545，共 2 筆',
+          paid: [
+            { name: 'Emily', amount: 480 },
+            { name: 'Bob', amount: 65 },
+          ],
+          transfer: { from: 'Bob', to: 'Emily', amount: 208 },
+        },
+      },
+    ]);
+    const json = JSON.stringify(toLineMessages(reply));
+    for (const piece of ['Bob → Emily', 'NT$208', 'Emily 付了 NT$480', '標記已還款']) expect(json).toContain(piece);
+  });
+
+  it('結清時的結算卡沒有按鈕', async () => {
+    await s.bothSayHi();
+    const reply = await s.send(EMILY, '結算');
+    expect(reply).toMatchObject([{ buttons: [], card: { kind: 'settle', subtitle: '還沒有共同支出' } }]);
+    const json = JSON.stringify(toLineMessages(reply));
+    expect(json).toContain('目前沒有差額');
+    expect(json).not.toContain('footer');
+  });
+
+  it('點「標記已還款」記一筆還款；差額變了之後舊按鈕不生效', async () => {
+    await s.bothSayHi();
+    await s.tap('setting:default_split:half');
+    await s.send(EMILY, '晚餐 480');
+    const first = await s.send(EMILY, '結算');
+    const data = buttonData(first, '標記已還款');
+    expect(texts(await s.tap(data, BOB))).toEqual(['已記：Bob 還款 240。目前差額：0，已結清']);
+    // 同一顆按鈕再點一次：已經沒有差額
+    expect(texts(await s.tap(data, BOB))[0]).toContain('差額已經變了，這顆按鈕不再適用。');
+    await s.send(EMILY, '飲料 65');
+    // 舊卡片寫的是 240，現在是 32
+    const stale = await s.tap(data, BOB);
+    expect(texts(stale)[0]).toContain('差額已經變了');
+    expect(texts(stale)[0]).toContain('Bob 轉 32 給 Emily');
+    expect((await s.entries()).filter((e) => e.kind === 'repayment')).toHaveLength(1);
   });
 
   it('按鈕文字超過 20 字時截斷', () => {

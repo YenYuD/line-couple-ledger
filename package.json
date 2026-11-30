@@ -13,6 +13,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "eval:parse": "tsx --env-file=.env scripts/eval-parse.ts",
+    "preview:cards": "tsx scripts/preview-cards.ts",
+    "validate:cards": "tsx --env-file=.env scripts/validate-cards.ts",
     "db:schema": "tsx --env-file=.env scripts/apply-schema.ts"
   },
   "dependencies": {

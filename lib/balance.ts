@@ -5,6 +5,8 @@
 import type { Shares } from './split';
 
 export type BalanceEntry = {
+  /** 沒填視為支出。 */
+  kind?: 'expense' | 'repayment';
   status: 'pending' | 'confirmed' | 'deleted';
   payerId: string;
   amount: number;
@@ -36,4 +38,22 @@ export function summarizeBalance(nets: Record<string, number>, memberIds: [strin
   return netA > 0
     ? { settled: false, aheadId: a, behindId: b, amount: netA }
     : { settled: false, aheadId: b, behindId: a, amount: -netA };
+}
+
+export type SharedSummary = { total: number; count: number; paid: Record<string, number> };
+
+/**
+ * 共同支出的摘要：總額、筆數、每個人各付了多少。給結算卡的比例條用，不影響差額。
+ * 只算已確認的支出；還款不算，付款人自己全額負擔的個人花費也不算。
+ */
+export function summarizeShared(entries: BalanceEntry[]): SharedSummary {
+  const summary: SharedSummary = { total: 0, count: 0, paid: {} };
+  for (const entry of entries) {
+    if (entry.status !== 'confirmed' || !entry.shares || (entry.kind ?? 'expense') !== 'expense') continue;
+    if ((entry.shares[entry.payerId] ?? 0) === entry.amount) continue;
+    summary.total += entry.amount;
+    summary.count += 1;
+    summary.paid[entry.payerId] = (summary.paid[entry.payerId] ?? 0) + entry.amount;
+  }
+  return summary;
 }

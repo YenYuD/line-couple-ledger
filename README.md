@@ -80,6 +80,8 @@ npm run dev
 | --- | --- |
 | `npm test` | 單元測試與流程測試。資料庫用記憶體裡的 PGlite，LLM 與 LINE 都是假的實作 |
 | `npm run eval:parse` | 用真的模型跑 `tests/parse.fixtures.ts`（會花一點 API 費用）。改 prompt 或換模型後跑一次 |
+| `npm run preview:cards` | 印出每種卡片的 Flex JSON，貼到 [Flex Message Simulator](https://developers.line.biz/flex-simulator/) 預覽版面 |
+| `npm run validate:cards` | 請 LINE 檢查卡片格式是否合法（只檢查、不送訊息）。改了 `lib/reply.ts` 的卡片後跑一次 |
 | `npm run db:schema` | 把 `db/schema.sql` 套到 `DATABASE_URL`。可以重複執行 |
 
 ## 程式結構
