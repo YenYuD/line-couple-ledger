@@ -82,6 +82,7 @@ export const MSG = {
   noPending: '目前沒有等待選分法的記錄',
   entryNotFound: '找不到這筆記錄',
   nothingToDelete: '目前沒有可以刪除的記錄',
+  alreadySettled: '目前沒有差額，不用還款',
   nothingToEdit: '目前沒有可以修改的記錄',
   settingsQuestion: '沒講怎麼分的時候，要怎麼處理？',
   settingHalf: '已設定：沒講怎麼分的時候，一律對半。想改的話傳「設定」',

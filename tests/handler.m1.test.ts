@@ -352,7 +352,7 @@ describe('看不懂、逾時與 LLM 輸出驗證', () => {
 
   it('閒聊不回覆，也不寫入資料', async () => {
     expect(await s.send(EMILY, '今天好累')).toEqual([]);
-    expect(await s.send(BOB, 'xddddd')).toEqual([]);
+    expect(await s.send(BOB, '哈哈哈哈')).toEqual([]);
     expect(await s.entries()).toEqual([]);
   });
 
@@ -364,10 +364,16 @@ describe('看不懂、逾時與 LLM 輸出驗證', () => {
     expect(await s.send(BOB, '今天好累')).toEqual([]);
   });
 
-  it('「某人買了 X」：他付、算他的，不套用預設對半', async () => {
+  it('個人花費要明講才算自己的，而且不影響結算', async () => {
     await s.tap('setting:default_split:half');
-    expect(texts(await s.send(EMILY, '@Bob 買了股票 50萬元'))).toEqual(['已記：股票 500,000\nBob 付，算 Bob 的']);
+    expect(texts(await s.send(EMILY, '午餐 120 自己的'))).toEqual(['已記：午餐 120\nEmily 付，算 Emily 的']);
+    expect(texts(await s.send(EMILY, '@Bob 買了股票 50萬元 他自己的'))).toEqual(['已記：股票 500,000\nBob 付，算 Bob 的']);
     expect(texts(await s.send(EMILY, '結算'))).toEqual(['結算：目前沒有差額，不用轉帳']);
+  });
+
+  it('只說「某人買了 X」不算個人花費，照預設分法', async () => {
+    await s.tap('setting:default_split:half');
+    expect(texts(await s.send(EMILY, '@Bob 買了股票 50萬元'))).toEqual(['已記：股票 500,000\nBob 付，各 250,000']);
   });
 
   it('LLM 逾時：回覆請再傳一次，不寫入', async () => {

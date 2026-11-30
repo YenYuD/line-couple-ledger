@@ -48,6 +48,33 @@ describe('還款', () => {
   });
 });
 
+describe('已還清：金額由程式算', () => {
+  beforeEach(async () => {
+    await s.bothSayHi();
+    await s.tap('setting:default_split:half');
+  });
+
+  it('不管誰傳，都記成少付的人把差額還給多付的人', async () => {
+    await s.send(EMILY, '晚餐 480'); // Emily 付，Bob 欠 240
+    expect(texts(await s.send(EMILY, '已還清'))).toEqual(['已記：Bob 還款 240。目前差額：0，已結清']);
+    expect(texts(await s.send(BOB, '結算'))).toEqual(['結算：目前沒有差額，不用轉帳']);
+    await s.send(EMILY, '飲料 65'); // Bob 欠 32
+    expect(texts(await s.send(BOB, '已結清'))).toEqual(['已記：Bob 還款 32。目前差額：0，已結清']);
+  });
+
+  it('沒有差額時不寫入', async () => {
+    expect(texts(await s.send(EMILY, '已還清'))).toEqual([MSG.alreadySettled]);
+    expect(await s.entries()).toEqual([]);
+  });
+
+  it('記錯可以用「刪掉上一筆」復原', async () => {
+    await s.send(EMILY, '晚餐 480');
+    await s.send(BOB, '已還清');
+    expect(texts(await s.send(EMILY, '刪掉上一筆'))).toEqual(['已刪除：Bob 還款 240']);
+    expect(texts(await s.send(EMILY, '結算'))[0]).toContain('Bob 轉 240 給 Emily');
+  });
+});
+
 describe('刪除上一筆', () => {
   it('把最近一筆標為已刪除，資料還在，回覆不顯示差額', async () => {
     await s.send(EMILY, '晚餐 480 對半');
@@ -64,9 +91,9 @@ describe('刪除上一筆', () => {
   });
 
   it('指名項目的刪除：跟上一筆對得上才刪', async () => {
-    await s.send(EMILY, '@Bob 買了股票 50萬元');
-    expect(texts(await s.send(EMILY, '刪掉南亞科那筆開銷'))).toEqual([
-      '上一筆是「股票 500,000」，不是「南亞科」。我只能刪上一筆，確定要刪的話請傳「刪掉上一筆」',
+    await s.send(EMILY, '@Bob 買了股票 50萬元 他自己的');
+    expect(texts(await s.send(EMILY, '刪掉相機那筆開銷'))).toEqual([
+      '上一筆是「股票 500,000」，不是「相機」。我只能刪上一筆，確定要刪的話請傳「刪掉上一筆」',
     ]);
     expect(await s.entries()).toMatchObject([{ status: 'confirmed' }]);
     expect(texts(await s.send(EMILY, '刪掉股票支出'))).toEqual(['已刪除：股票 500,000']);
