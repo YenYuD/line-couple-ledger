@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeNets, summarizeBalance, type BalanceEntry } from '@/lib/balance';
+import { computeNets, summarizeBalance, summarizeShared, type BalanceEntry } from '@/lib/balance';
 
 const A = 'A';
 const B = 'B';
@@ -84,5 +84,33 @@ describe('差額計算', () => {
 
   it('B 多付時 ahead 是 B', () => {
     expect(balance([entry(B, 300, { A: 300 })])).toEqual({ settled: false, aheadId: B, behindId: A, amount: 300 });
+  });
+});
+
+describe('共同支出摘要（結算卡的比例條）', () => {
+  it('沒有記錄時都是 0', () => {
+    expect(summarizeShared([])).toEqual({ total: 0, count: 0, paid: {} });
+  });
+
+  it('加總每個人付的共同支出', () => {
+    expect(
+      summarizeShared([
+        entry(A, 480, { A: 240, B: 240 }),
+        entry(B, 65, { A: 33, B: 32 }),
+        entry(A, 1200, { B: 1200 }), // 幫對方買：是 A 付的
+      ]),
+    ).toEqual({ total: 1745, count: 3, paid: { A: 1680, B: 65 } });
+  });
+
+  it('不算個人花費、還款、待確認與已刪除的記錄', () => {
+    expect(
+      summarizeShared([
+        entry(A, 120, { A: 120 }), // 自己付、算自己的
+        { ...entry(B, 500, { A: 500 }), kind: 'repayment' },
+        entry(A, 300, null, 'pending'),
+        entry(A, 300, { A: 150, B: 150 }, 'deleted'),
+        entry(B, 200, { A: 100, B: 100 }),
+      ]),
+    ).toEqual({ total: 200, count: 1, paid: { B: 200 } });
   });
 });

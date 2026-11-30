@@ -1,16 +1,32 @@
 import type { messagingApi } from '@line/bot-sdk';
-import type { Balance } from './balance';
+import type { Balance, SharedSummary } from './balance';
 import { monthDay } from './dates';
 
 /**
  * bot 要回的訊息，用跟 LINE 格式無關的簡單結構表示。
  * handler 與測試都只看這個結構；轉成 LINE 訊息物件集中在 toLineMessages。
+ *
+ * text 永遠是完整的純文字版本（通知預覽與測試都看它）。
+ * 有 card 時，LINE 上顯示成卡片；card 只是同一份內容的排版資料。
  */
 export type OutButton = { label: string; data: string };
+export type Card =
+  /** 記下或改過的一筆：狀態、項目、金額、幾列「標籤／內容」。 */
+  | { kind: 'entry'; status: string; item: string; amount: number; rows: { label: string; value: string }[]; baseText: string }
+  /** 問一個問題，下面接按鈕。 */
+  | { kind: 'question'; title: string; body?: string; baseText: string }
+  /** 結算。settled 時沒有 transfer。 */
+  | {
+      kind: 'settle';
+      subtitle: string;
+      paid: { name: string; amount: number }[];
+      transfer?: { from: string; to: string; amount: number };
+      baseText: string;
+    };
 export type OutMessage =
   /** about：這則回覆正在談的那筆記錄的 id（用來避免待確認提醒重複提到同一筆）。 */
   | { type: 'text'; text: string; about?: string }
-  | { type: 'buttons'; text: string; buttons: OutButton[] };
+  | { type: 'buttons'; text: string; buttons: OutButton[]; card?: Card };
 
 export const text = (t: string, about?: string): OutMessage =>
   about ? { type: 'text', text: t, about } : { type: 'text', text: t };
@@ -22,37 +38,233 @@ function clip(s: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
 }
 
+// ── 轉成 LINE 訊息 ──────────────────────────────────────
+// 配色取自設計稿：深藍底、米白字，紅與黃代表兩個人。
+
+const C = {
+  navy: '#2B3467',
+  ink: '#1A2147',
+  cream: '#FFF6E5',
+  onInk: '#C9CEE6',
+  text: '#1F2430',
+  muted: '#4A5160',
+  line: '#E1E5EC',
+  green: '#1E6B57',
+  danger: '#B3362A',
+  red: '#E5574A',
+  yellow: '#F9C846',
+} as const;
+
+type Flex = messagingApi.FlexComponent;
+type Box = messagingApi.FlexBox;
+
+function nt(amount: number): string {
+  return `NT$${fmt(amount)}`;
+}
+
+function t(value: string, options: Partial<messagingApi.FlexText> = {}): messagingApi.FlexText {
+  return { type: 'text', text: value, wrap: true, color: C.text, size: 'sm', ...options };
+}
+
+function postback(button: OutButton): messagingApi.PostbackAction {
+  // 不帶 displayText：點了不會在群組多出一則訊息。
+  return { type: 'postback', label: clip(button.label, LABEL_MAX), data: button.data };
+}
+
+/** 整塊可點的按鈕。第一顆實心，其餘外框；danger 用紅字。 */
+function blockButton(button: OutButton, variant: 'solid' | 'outline'): Box {
+  const solid = variant === 'solid';
+  return {
+    type: 'box',
+    layout: 'vertical',
+    action: postback(button),
+    backgroundColor: solid ? C.navy : '#FFFFFF',
+    borderColor: C.navy,
+    borderWidth: '2px',
+    cornerRadius: '12px',
+    paddingAll: '12px',
+    contents: [
+      t(clip(button.label, LABEL_MAX), { align: 'center', weight: 'bold', wrap: false, color: solid ? C.cream : C.navy }),
+    ],
+  };
+}
+
+/** 卡片底部並排的文字按鈕（改分法｜刪除）。 */
+function linkRow(buttons: OutButton[]): Box {
+  const contents: Flex[] = [];
+  buttons.forEach((button, index) => {
+    if (index > 0) contents.push({ type: 'separator', color: C.line });
+    contents.push({
+      type: 'box',
+      layout: 'vertical',
+      flex: 1,
+      action: postback(button),
+      paddingAll: '14px',
+      contents: [
+        t(clip(button.label, LABEL_MAX), {
+          align: 'center',
+          weight: 'bold',
+          wrap: false,
+          color: /^delete:/.test(button.data) ? C.danger : C.navy,
+        }),
+      ],
+    });
+  });
+  return { type: 'box', layout: 'horizontal', paddingAll: '0px', contents };
+}
+
+function buttonStack(buttons: OutButton[]): Box {
+  return {
+    type: 'box',
+    layout: 'vertical',
+    spacing: 'sm',
+    paddingAll: '18px',
+    paddingTop: '0px',
+    contents: buttons.map((button, index) => blockButton(button, index === 0 ? 'solid' : 'outline')),
+  };
+}
+
+/** text 裡 baseText 前後多出來的字（加入帳本的提示、待確認提醒），卡片上用小字顯示。 */
+function extras(full: string, base: string): { before: string; after: string } {
+  const at = full.indexOf(base);
+  if (at < 0) return { before: '', after: '' };
+  return { before: full.slice(0, at).trim(), after: full.slice(at + base.length).trim() };
+}
+
+function cardBody(card: Card): Flex[] {
+  if (card.kind === 'entry') {
+    return [
+      t(card.status, { size: 'xs', weight: 'bold', color: C.green }),
+      {
+        type: 'box',
+        layout: 'horizontal',
+        alignItems: 'flex-end',
+        contents: [
+          t(card.item, { size: 'lg', weight: 'bold', flex: 1 }),
+          t(nt(card.amount), { size: 'xxl', weight: 'bold', align: 'end', wrap: false, flex: 0 }),
+        ],
+      },
+      {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        contents: card.rows.map(
+          (row): Box => ({
+            type: 'box',
+            layout: 'horizontal',
+            spacing: 'md',
+            contents: [t(row.label, { color: C.muted, flex: 0, wrap: false }), t(row.value, { align: 'end', flex: 1 })],
+          }),
+        ),
+      },
+    ];
+  }
+  if (card.kind === 'question') {
+    return [t(card.title, { size: 'md', weight: 'bold' }), ...(card.body ? [t(card.body, { color: C.muted })] : [])];
+  }
+  const contents: Flex[] = [
+    t('結算', { size: 'lg', weight: 'bold' }),
+    t(card.subtitle, { size: 'xs', color: C.muted }),
+  ];
+  const total = card.paid.reduce((sum, p) => sum + p.amount, 0);
+  if (total > 0) {
+    const colors = [C.red, C.yellow];
+    const segments = card.paid
+      .map((p, index) => ({ weight: Math.round((p.amount / total) * 100), color: colors[index % 2] ?? C.red }))
+      .filter((segment) => segment.weight > 0);
+    contents.push({
+      type: 'box',
+      layout: 'horizontal',
+      height: '14px',
+      spacing: 'xs',
+      contents: segments.map(
+        (segment): Box => ({
+          type: 'box',
+          layout: 'vertical',
+          flex: segment.weight,
+          backgroundColor: segment.color,
+          cornerRadius: '7px',
+          contents: [],
+        }),
+      ),
+    });
+    card.paid.forEach((p, index) => {
+      contents.push({
+        type: 'box',
+        layout: 'horizontal',
+        spacing: 'sm',
+        alignItems: 'center',
+        contents: [
+          {
+            type: 'box',
+            layout: 'vertical',
+            width: '10px',
+            height: '10px',
+            cornerRadius: '5px',
+            flex: 0,
+            backgroundColor: colors[index % 2] ?? C.red,
+            contents: [],
+          },
+          t(`${p.name} 付了 ${nt(p.amount)}`, { flex: 1 }),
+        ],
+      });
+    });
+  }
+  contents.push({
+    type: 'box',
+    layout: 'vertical',
+    backgroundColor: C.ink,
+    cornerRadius: '14px',
+    paddingAll: '14px',
+    spacing: 'xs',
+    contents: card.transfer
+      ? [
+          t(`${card.transfer.from} → ${card.transfer.to}`, { color: C.onInk }),
+          t(nt(card.transfer.amount), { size: 'xxl', weight: 'bold', color: C.cream, wrap: false }),
+        ]
+      : [t('目前沒有差額', { size: 'lg', weight: 'bold', color: C.cream }), t('不用轉帳', { color: C.onInk })],
+  });
+  return contents;
+}
+
+function toFlex(m: Extract<OutMessage, { type: 'buttons' }>): messagingApi.FlexBubble {
+  if (!m.card) {
+    // 沒有排版資料的按鈕訊息：文字加一排按鈕。
+    return {
+      type: 'bubble',
+      body: { type: 'box', layout: 'vertical', paddingAll: '18px', contents: [t(m.text, { size: 'md' })] },
+      footer: buttonStack(m.buttons),
+    };
+  }
+  const { before, after } = extras(m.text, m.card.baseText);
+  const body: Flex[] = [
+    ...(before ? [t(before, { size: 'xs', color: C.muted })] : []),
+    ...cardBody(m.card),
+    ...(after ? [t(after, { size: 'xs', color: C.muted })] : []),
+  ];
+  const bubble: messagingApi.FlexBubble = {
+    type: 'bubble',
+    body: { type: 'box', layout: 'vertical', spacing: 'md', paddingAll: '18px', contents: body },
+  };
+  if (m.buttons.length > 0) {
+    if (m.card.kind === 'entry') {
+      bubble.footer = linkRow(m.buttons);
+      bubble.styles = { footer: { separator: true, separatorColor: C.line } };
+    } else {
+      bubble.footer = buttonStack(m.buttons);
+    }
+  }
+  return bubble;
+}
+
 /**
  * 轉成 LINE 訊息物件。
- * 按鈕用 Flex Message 加 postback 動作：會留在聊天記錄裡（quick reply 在群組有新訊息時就消失），
- * 而且不帶 displayText，所以點了不會在群組多出一則訊息。
+ * 按鈕用 Flex Message 加 postback 動作：會留在聊天記錄裡（quick reply 在群組有新訊息時就消失）。
  */
 export function toLineMessages(messages: OutMessage[]): messagingApi.Message[] {
   return messages.map((m): messagingApi.Message => {
     if (m.type === 'text') return { type: 'text', text: m.text };
-    return {
-      type: 'flex',
-      altText: clip(m.text, ALT_TEXT_MAX),
-      contents: {
-        type: 'bubble',
-        body: {
-          type: 'box',
-          layout: 'vertical',
-          contents: [{ type: 'text', text: m.text, wrap: true }],
-        },
-        footer: {
-          type: 'box',
-          layout: 'vertical',
-          spacing: 'sm',
-          contents: m.buttons.map((b) => ({
-            type: 'button',
-            style: 'secondary',
-            height: 'sm',
-            action: { type: 'postback', label: clip(b.label, LABEL_MAX), data: b.data },
-          })),
-        },
-      },
-    };
+    return { type: 'flex', altText: clip(m.text, ALT_TEXT_MAX), contents: toFlex(m) };
   });
 }
 
@@ -76,7 +288,7 @@ export const MSG = {
   onlyTwo: '這本帳目前只支援兩個人，所以我不會處理第三個人的訊息',
   noSender: '我認不出這則訊息是誰傳的，請更新 LINE 後再試一次',
   outsideGroup:
-    '我是分帳君，要在群組裡才能記帳。請建一個群組，把你、另一半和我加進去，然後直接傳「晚餐 480」這樣的訊息。',
+    '我是記帳君，要在群組裡才能記帳。請建一個群組，把你、另一半和我加進去，然後直接傳「晚餐 480」這樣的訊息。',
   customPrompt: '請輸入比例或金額，例如：我 300 他 180',
   customNotUnderstood: '我沒看懂分法。請輸入比例或金額，例如：我 300 他 180',
   noPending: '目前沒有等待選分法的記錄',
@@ -130,6 +342,7 @@ export function settingsQuestion(): OutMessage {
   return {
     type: 'buttons',
     text: MSG.settingsQuestion,
+    card: { kind: 'question', title: MSG.settingsQuestion, body: '之後隨時能改，傳「設定」就可以。', baseText: MSG.settingsQuestion },
     buttons: [
       { label: '一律對半', data: 'setting:default_split:half' },
       { label: '每次問我', data: 'setting:default_split:ask' },
@@ -141,9 +354,11 @@ export function settingsQuestion(): OutMessage {
 export function splitQuestion(entry: EntryLike, members: Person[], question = '怎麼分？'): OutMessage {
   const payer = nameOf(members, entry.payerId);
   const nonPayer = members.find((m) => m.userId !== entry.payerId)?.displayName ?? '對方';
+  const baseText = `${entryTitle(entry, members)}，${payer} 付。${question}`;
   return {
     type: 'buttons',
-    text: `${entryTitle(entry, members)}，${payer} 付。${question}`,
+    text: baseText,
+    card: { kind: 'question', title: `${entry.item ?? '支出'} ${nt(entry.amount)}`, body: `${payer} 付的。${question}`, baseText },
     buttons: [
       { label: '對半', data: `split:${entry.id}:half` },
       { label: `算 ${clip(payer, 12)} 的`, data: `split:${entry.id}:payer` },
@@ -155,6 +370,65 @@ export function splitQuestion(entry: EntryLike, members: Person[], question = '�
 
 export function resplitButton(entryId: string): OutButton {
   return { label: '改分法', data: `resplit:${entryId}` };
+}
+
+export function deleteButton(entryId: string): OutButton {
+  return { label: '刪除', data: `delete:${entryId}:ask` };
+}
+
+/**
+ * 記下（或改過分法）的一筆支出，顯示成卡片，下面有「改分法」「刪除」。
+ * 純文字版本跟以前一樣是 recordedText。
+ */
+export function entryMessage(entry: EntryLike, members: Person[], today: string, lead = '已記'): OutMessage {
+  const baseText = recordedText(entry, members, today, lead);
+  const rows = [
+    { label: '付款', value: nameOf(members, entry.payerId) },
+    { label: '分法', value: sharesText(entry, members) },
+  ];
+  if (entry.occurredOn !== today) rows.push({ label: '日期', value: monthDay(entry.occurredOn) });
+  return {
+    type: 'buttons',
+    text: baseText,
+    buttons: [resplitButton(entry.id), deleteButton(entry.id)],
+    card: { kind: 'entry', status: lead === '已記' ? '已記下' : lead, item: entry.item ?? '支出', amount: entry.amount, rows, baseText },
+  };
+}
+
+/** 點「刪除」後先問一次，避免誤觸舊卡片上的按鈕。 */
+export function deleteQuestion(entry: EntryLike, members: Person[]): OutMessage {
+  const baseText = `要刪除「${entryTitle(entry, members)}」嗎？`;
+  return {
+    type: 'buttons',
+    text: baseText,
+    card: { kind: 'question', title: baseText, body: '刪除後不會計入結算。', baseText },
+    buttons: [{ label: '確定刪除', data: `delete:${entry.id}:yes` }],
+  };
+}
+
+/**
+ * 結算卡：兩個人各付了多少（比例條）、誰轉多少給誰、「標記已還款」。
+ * 按鈕的資料帶著金額與付款人：差額之後變了，舊卡片上的按鈕就不會生效。
+ */
+export function balanceMessage(balance: Balance, shared: SharedSummary, members: Person[]): OutMessage {
+  const baseText = balanceText(balance, members);
+  const paid = members.map((m) => ({ name: m.displayName, amount: shared.paid[m.userId] ?? 0 }));
+  const subtitle = shared.count > 0 ? `共同支出 ${nt(shared.total)}，共 ${shared.count} 筆` : '還沒有共同支出';
+  if (balance.settled) {
+    return { type: 'buttons', text: baseText, buttons: [], card: { kind: 'settle', subtitle, paid, baseText } };
+  }
+  return {
+    type: 'buttons',
+    text: baseText,
+    buttons: [{ label: '標記已還款', data: `settle:${balance.amount}:${balance.behindId}` }],
+    card: {
+      kind: 'settle',
+      subtitle,
+      paid,
+      transfer: { from: nameOf(members, balance.behindId), to: nameOf(members, balance.aheadId), amount: balance.amount },
+      baseText,
+    },
+  };
 }
 
 export function amountsMismatch(amount: number): string {
@@ -206,7 +480,7 @@ export function mentionedEntryIds(messages: OutMessage[]): Set<string> {
       continue;
     }
     for (const button of message.buttons) {
-      const match = /^(?:split|resplit):([^:]+)/.exec(button.data);
+      const match = /^(?:split|resplit|delete):([^:]+)/.exec(button.data);
       if (match?.[1]) ids.add(match[1]);
     }
   }

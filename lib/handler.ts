@@ -2,7 +2,7 @@
  * 一個 webhook 事件進來，決定要做什麼、回什麼。
  * 這裡不直接寫 SQL（都透過 lib/ledger.ts），也不算錢（lib/split.ts、lib/balance.ts）。
  */
-import { computeNets, summarizeBalance } from './balance';
+import { computeNets, summarizeBalance, summarizeShared } from './balance';
 import { taipeiToday } from './dates';
 import type { Db } from './db';
 import {
@@ -29,15 +29,15 @@ import type { LineApi, LineEvent } from './line';
 import { CHAT, normalizeParsed, ParseTimeoutError, type Parsed, type Parser } from './parse';
 import {
   amountsMismatch,
-  balanceText,
+  balanceMessage,
+  deleteQuestion,
+  entryMessage,
   editedText,
   entryTitle,
   mentionedEntryIds,
   MSG,
   pendingReminder,
-  recordedText,
   repaymentText,
-  resplitButton,
   settingsQuestion,
   splitQuestion,
   text,
@@ -249,7 +249,7 @@ async function recordExpense(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
         status: 'confirmed',
         shares: halfShares(amount, payerId, nonPayerId),
       });
-      return [{ type: 'buttons', text: recordedText(entry, members, today), buttons: [resplitButton(entry.id)] }];
+      return [entryMessage(entry, members, today)];
     }
     // 每次問（或還沒選）：先存成待確認，不計入差額。
     const entry = await insertEntry(deps.db, ledger.id, { ...base, status: 'pending', shares: null });
@@ -267,7 +267,7 @@ async function recordExpense(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
     return [text(result.reason === 'amounts_mismatch' ? amountsMismatch(amount) : MSG.notUnderstood)];
   }
   const entry = await insertEntry(deps.db, ledger.id, { ...base, status: 'confirmed', shares: result.shares });
-  return [text(recordedText(entry, members, today))];
+  return [entryMessage(entry, members, today)];
 }
 
 // ── 只講了分法：套用到待確認的那一筆 ──────────────────────
@@ -294,7 +294,7 @@ async function answerSplit(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
     const message = result.reason === 'amounts_mismatch' ? amountsMismatch(target.amount) : MSG.notUnderstood;
     return [text(message, target.id)];
   }
-  return [text(await confirmWithShares(ctx.deps, ledger.id, target, result.shares, members, today))];
+  return [await confirmWithShares(ctx.deps, ledger.id, target, result.shares, members, today)];
 }
 
 async function confirmWithShares(
@@ -304,11 +304,11 @@ async function confirmWithShares(
   shares: Record<string, number>,
   members: Member[],
   today: string,
-): Promise<string> {
+): Promise<OutMessage> {
   const updated = await applyShares(deps.db, ledgerId, target.id, shares);
-  if (!updated) return MSG.entryNotFound;
+  if (!updated) return text(MSG.entryNotFound);
   const lead = target.status === 'confirmed' ? '已修改分法' : '已記';
-  return recordedText(updated, members, today, lead);
+  return entryMessage(updated, members, today, lead);
 }
 
 // ── 結算 ────────────────────────────────────────────────
@@ -321,8 +321,14 @@ async function currentBalance(deps: HandlerDeps, ledgerId: string, members: Memb
 }
 
 async function showBalance(ctx: Ctx): Promise<OutMessage[]> {
-  const balance = await currentBalance(ctx.deps, ctx.ledger.id, ctx.members);
-  return [text(balanceText(balance, ctx.members))];
+  return [await balanceCard(ctx.deps, ctx.ledger.id, ctx.members)];
+}
+
+async function balanceCard(deps: HandlerDeps, ledgerId: string, members: Member[]): Promise<OutMessage> {
+  const [a, b] = members;
+  const entries = await listConfirmedEntries(deps.db, ledgerId);
+  const balance = a && b ? summarizeBalance(computeNets(entries), [a.userId, b.userId]) : ({ settled: true } as const);
+  return balanceMessage(balance, summarizeShared(entries), members);
 }
 
 // ── 還款 ────────────────────────────────────────────────
@@ -356,10 +362,28 @@ async function recordRepayment(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> 
  * 誰還誰由帳本決定，跟是誰傳的訊息無關。
  */
 async function settleAll(ctx: Ctx): Promise<OutMessage[]> {
-  const { deps, ledger, members, sender, today } = ctx;
-  const before = await currentBalance(deps, ledger.id, members);
+  return settle(ctx.deps, ctx.ledger.id, ctx.members, { createdBy: ctx.sender.userId, rawText: ctx.rawText });
+}
+
+/**
+ * expected：從結算卡的按鈕來的時候，卡片上寫的金額與付款人。
+ * 跟現在的差額對不上（之後又記了帳，或已經還過）就不記，改回覆最新的結算。
+ */
+async function settle(
+  deps: HandlerDeps,
+  ledgerId: string,
+  members: Member[],
+  options: { createdBy?: string; rawText: string; expected?: { amount: number; behindId: string } },
+): Promise<OutMessage[]> {
+  const today = taipeiToday(deps.now());
+  const before = await currentBalance(deps, ledgerId, members);
+  const { expected } = options;
+  if (expected && (before.settled || before.amount !== expected.amount || before.behindId !== expected.behindId)) {
+    const latest = await balanceCard(deps, ledgerId, members);
+    return [{ ...latest, text: `差額已經變了，這顆按鈕不再適用。\n${latest.text}` }];
+  }
   if (before.settled) return [text(MSG.alreadySettled)];
-  const entry = await insertEntry(deps.db, ledger.id, {
+  const entry = await insertEntry(deps.db, ledgerId, {
     kind: 'repayment',
     status: 'confirmed',
     payerId: before.behindId,
@@ -368,11 +392,12 @@ async function settleAll(ctx: Ctx): Promise<OutMessage[]> {
     category: null,
     shares: allShares(before.aheadId, before.amount),
     occurredOn: today,
-    rawText: ctx.rawText,
-    createdBy: sender.userId,
+    rawText: options.rawText,
+    // 按鈕的事件不一定帶 userId；沒有的話記成還款的人。
+    createdBy: options.createdBy ?? before.behindId,
     createdAt: deps.now(),
   });
-  const after = await currentBalance(deps, ledger.id, members);
+  const after = await currentBalance(deps, ledgerId, members);
   return [text(repaymentText(entry, after, members, today))];
 }
 
@@ -427,6 +452,8 @@ async function editLast(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
 const SETTING = /^setting:default_split:(half|ask)$/;
 const SPLIT = /^split:([^:]+):(half|payer|other|custom)$/;
 const RESPLIT = /^resplit:([^:]+)$/;
+const DELETE = /^delete:([^:]+):(ask|yes)$/;
+const SETTLE = /^settle:(\d+):(.+)$/;
 
 async function handlePostback(
   deps: HandlerDeps,
@@ -451,6 +478,23 @@ async function handlePostback(
     const value = setting[1] === 'half' ? 'half' : 'ask';
     await setDefaultSplit(deps.db, ledgerId, value);
     return withReminder(deps, ledgerId, members, [text(value === 'half' ? MSG.settingHalf : MSG.settingAsk)]);
+  }
+
+  const settleMatch = SETTLE.exec(data);
+  if (settleMatch) {
+    const expected = { amount: Number(settleMatch[1]), behindId: settleMatch[2] ?? '' };
+    const messages = await settle(deps, ledgerId, members, { createdBy: userId, rawText: '（按鈕）標記已還款', expected });
+    return withReminder(deps, ledgerId, members, messages);
+  }
+
+  const remove = DELETE.exec(data);
+  if (remove?.[1]) {
+    const target = await getEntry(deps.db, ledgerId, remove[1]);
+    if (!target) return [text(MSG.entryNotFound)];
+    if (target.status === 'deleted') return [text(`這筆已經刪除了：${entryTitle(target, members)}`)];
+    if (remove[2] === 'ask') return [deleteQuestion(target, members)];
+    await markDeleted(deps.db, ledgerId, target.id);
+    return withReminder(deps, ledgerId, members, [text(`已刪除：${entryTitle(target, members)}`)]);
   }
 
   const split = SPLIT.exec(data);
@@ -478,6 +522,6 @@ async function handlePostback(
       ? halfShares(entry.amount, entry.payerId, nonPayer.userId)
       : allShares(choice === 'payer' ? entry.payerId : nonPayer.userId, entry.amount);
   const today = taipeiToday(deps.now());
-  const confirmed = text(await confirmWithShares(deps, ledgerId, entry, shares, members, today));
+  const confirmed = await confirmWithShares(deps, ledgerId, entry, shares, members, today);
   return withReminder(deps, ledgerId, members, [confirmed]);
 }
