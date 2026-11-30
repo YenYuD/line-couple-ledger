@@ -42,6 +42,10 @@ export function createFakeLine(names: Record<string, string | null> = {}): FakeL
       fake.nameLookups += 1;
       return fake.names[userId] ?? null;
     },
+    async getUserName(userId) {
+      fake.nameLookups += 1;
+      return fake.names[userId] ?? null;
+    },
     async reply(replyToken, messages) {
       if (fake.failNextReply) {
         fake.failNextReply = false;
@@ -80,6 +84,14 @@ export function postbackEvent(groupId: string, userId: string | undefined, data:
     source: { type: 'group', groupId, userId },
     postback: { data },
   };
+}
+
+/** 一對一聊天的事件：文字訊息、按鈕、加好友。 */
+export function directEvent(userId: string, payload: { text?: string; data?: string; follow?: boolean }): LineEvent {
+  const base = { webhookEventId: nextId('evt'), replyToken: nextId('rt'), source: { type: 'user', userId } };
+  if (payload.follow) return { ...base, type: 'follow' };
+  if (payload.data !== undefined) return { ...base, type: 'postback', postback: { data: payload.data } };
+  return { ...base, type: 'message', message: { type: 'text', text: payload.text ?? '' } };
 }
 
 export function joinEvent(groupId: string): LineEvent {
@@ -153,12 +165,21 @@ export async function createScenario(options: { groupId?: string; db?: Awaited<R
     /** 點按鈕。 */
     tap: (data: string, userId: string | undefined = EMILY) => handleEvent(postbackEvent(groupId, userId, data), deps),
     join: () => handleEvent(joinEvent(groupId), deps),
+    /** 私訊 bot（個人帳本）。 */
+    dm: (userId: string, messageText: string) => handleEvent(directEvent(userId, { text: messageText }), deps),
+    dmTap: (userId: string, data: string) => handleEvent(directEvent(userId, { data }), deps),
+    follow: (userId: string) => handleEvent(directEvent(userId, { follow: true }), deps),
+    /** 把時鐘調到某個時間（之後每次呼叫仍前進一秒）。 */
+    setNow(iso: string) {
+      deps.now = createClock(iso);
+    },
     /** 兩個人各傳一則訊息，完成成員登記。 */
     async bothSayHi() {
       await scenario.send(EMILY, '嗨');
       await scenario.send(BOB, '嗨');
     },
-    entries: () =>
+    /** 預設查這個群組的帳本；傳 userId 查那個人的個人帳本。 */
+    entries: (ledgerId: string = groupId) =>
       db.query<{
         id: string;
         kind: string;
@@ -176,7 +197,7 @@ export async function createScenario(options: { groupId?: string; db?: Awaited<R
         `select id, kind, status, payer_id, amount, item, category, shares, occurred_on::text as occurred_on,
                 raw_text, created_by, awaiting_custom_split
          from entries where ledger_id = $1 order by created_at, id`,
-        [groupId],
+        [ledgerId],
       ),
     close: () => db.close(),
   };

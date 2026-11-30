@@ -33,7 +33,7 @@ describe('測試訊息集', () => {
   it('涵蓋每一種 intent 和每一種分法', () => {
     const intents = new Set(fixtures.map((f) => f.expected.intent));
     expect([...intents].sort()).toEqual(
-      ['balance', 'chat', 'delete_last', 'edit_last', 'expense', 'repayment', 'settle_all', 'split_answer', 'unknown'].sort(),
+      ['balance', 'chat', 'delete_last', 'edit_last', 'expense', 'repayment', 'report', 'settle_all', 'split_answer', 'unknown'].sort(),
     );
     const splits = new Set(fixtures.map((f) => f.expected.split.type));
     expect([...splits].sort()).toEqual(['amounts', 'half', 'other_all', 'ratio', 'sender_all', 'unspecified'].sort());

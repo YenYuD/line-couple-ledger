@@ -92,6 +92,9 @@ export const fixtures: Fixture[] = [
   // 結算與還款
   { text: '結算', expected: simple('balance') },
   { text: '現在誰欠誰', expected: simple('balance') },
+  { text: '報表', expected: simple('report'), note: '沒指定月份：date 是 null，代表這個月' },
+  { text: '這個月花了多少', expected: simple('report') },
+  { text: '上個月花多少', expected: simple('report', { date: '2026-10-01' }), note: '指定月份：那個月的 1 號' },
   { text: '還款 2000', expected: simple('repayment', { amount: 2000, payer: 'sender' }) },
   { text: '我轉給他 2000', expected: simple('repayment', { amount: 2000, payer: 'sender' }) },
   { text: '已還清', expected: simple('settle_all'), note: '金額由程式從差額算' },

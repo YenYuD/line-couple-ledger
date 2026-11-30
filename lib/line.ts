@@ -22,6 +22,8 @@ export type LineEvent = {
 export interface LineApi {
   /** 取得群組成員的顯示名稱；拿不到時回 null。 */
   getGroupMemberName(groupId: string, userId: string): Promise<string | null>;
+  /** 取得加了好友的使用者的顯示名稱（一對一聊天用）；拿不到時回 null。 */
+  getUserName(userId: string): Promise<string | null>;
   /** 用 reply token 回覆。token 只能用一次，所以同一事件的訊息要一次送完（最多 5 則）。 */
   reply(replyToken: string, messages: OutMessage[]): Promise<void>;
 }
@@ -36,6 +38,16 @@ export function createLineApi(channelAccessToken: string): LineApi {
         return profile.displayName || null;
       } catch (error) {
         console.error('取得群組成員名稱失敗', error);
+        return null;
+      }
+    },
+    async getUserName(userId) {
+      try {
+        // GET /v2/bot/profile/{userId}：對方要加了 bot 好友。
+        const profile = await client.getProfile(userId);
+        return profile.displayName || null;
+      } catch (error) {
+        console.error('取得使用者名稱失敗', error);
         return null;
       }
     },

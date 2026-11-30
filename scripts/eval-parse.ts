@@ -25,6 +25,8 @@ function strictDiffs(expected: Parsed, actual: Parsed): string[] {
     check('date', expected.date, actual.date);
   }
   if (expected.intent === 'delete_last') check('item', expected.item, actual.item);
+  // 月報只看是哪個月。
+  if (expected.intent === 'report') check('month', expected.date?.slice(0, 7) ?? null, actual.date?.slice(0, 7) ?? null);
   if (expected.intent === 'expense' || expected.intent === 'split_answer') {
     if (expected.split.type === 'ratio' && actual.split.type === 'ratio') {
       const close = Math.abs(expected.split.sender_ratio - actual.split.sender_ratio) < 1e-6;

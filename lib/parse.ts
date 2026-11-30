@@ -29,7 +29,7 @@ const SplitSchema = z.union([
 
 /** 同一份 schema 同時給 LLM（結構化輸出）和程式（驗證）用。 */
 export const ParsedSchema = z.object({
-  intent: z.enum(['expense', 'repayment', 'balance', 'delete_last', 'edit_last', 'split_answer', 'settle_all', 'chat', 'unknown']),
+  intent: z.enum(['expense', 'repayment', 'balance', 'delete_last', 'edit_last', 'split_answer', 'settle_all', 'report', 'chat', 'unknown']),
   amount: z.number().nullable(),
   item: z.string().nullable(),
   category: z.enum(CATEGORIES).nullable(),
@@ -145,9 +145,12 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName' | 'sen
 7. 「還款」「還他」「轉給他」「他還我」是 repayment，payer 是付出錢的那一方：「甲 轉了 450 給 乙」的 payer 是甲。
    沒有金額、表示全部還完的說法（「已還清」「已結清」「還清了」「全部還完了」「結清」）是 settle_all，amount 填 null。
 8. 「結算」「餘額」「誰欠誰」「差多少」是 balance（只是查詢）。
+   問花了多少、要看統計的（「報表」「月報」「這個月花了多少」「花費統計」「花在哪」）是 report。
+   report 的 date：沒指定月份填 null（代表這個月）；有指定（「上個月」「10 月」）填那個月的 1 號。
 9. 「刪掉上一筆」「剛剛那筆不算」是 delete_last；「刪掉股票那筆」「刪掉晚餐支出」這種指名項目的也是 delete_last，item 填那個項目（沒指名填 null）。
    「上一筆改成 520」是 edit_last，amount 填新金額。
 10. 訊息只有分法、沒有金額和項目（例如「對半」「我 300 他 180」）時，intent 填 split_answer。
+    只要句子裡有項目（「午餐 480 我 280 他 200」），就是一筆新的 expense，不是 split_answer。
 11. 跟記帳完全無關的閒聊、感想、問答、貼圖文字、笑聲（「今天好累」「哈哈」「哈哈哈」「有」「這個機器人是誰做的」）intent 填 chat。
     看起來是想記帳或操作帳本，但缺資料、看不懂、或做不到（「晚餐」沒有金額、「清空所有紀錄」）時，intent 填 unknown。不確定是哪一種時填 unknown，不要猜成支出。
 12. category 只在 expense 時填，從項目推斷，推不出來填「其他」；其他 intent 填 null。
@@ -161,7 +164,10 @@ export function buildPrompt(input: Pick<ParseInput, 'today' | 'otherName' | 'sen
 「午餐 120 自己的」→ {"intent":"expense","amount":120,"item":"午餐","category":"餐飲","payer":"sender","split":{"type":"sender_all"},"date":null}
 「已還清」→ {"intent":"settle_all","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
 「${cleanName(input.senderName)} 轉了 450 給 ${cleanName(input.otherName)}」→ {"intent":"repayment","amount":450,"item":null,"category":null,"payer":"sender","split":{"type":"unspecified"},"date":null}
+「午餐 480 我 280 他 200」→ {"intent":"expense","amount":480,"item":"午餐","category":"餐飲","payer":"sender","split":{"type":"amounts","sender_amount":280,"other_amount":200},"date":null}
+「我 300 他 180」→ {"intent":"split_answer","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"amounts","sender_amount":300,"other_amount":180},"date":null}
 「我轉給他 2000」→ {"intent":"repayment","amount":2000,"item":null,"category":null,"payer":"sender","split":{"type":"unspecified"},"date":null}
+「上個月花多少」→ {"intent":"report","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":"${addDays(input.today.slice(0, 8) + '01', -1).slice(0, 8)}01"}
 「現在誰欠誰」→ {"intent":"balance","amount":null,"item":null,"category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
 「阿寶買相機 花了30000」→ {"intent":"expense","amount":30000,"item":"相機","category":"其他","payer":"other","split":{"type":"unspecified"},"date":null}
 「刪掉股票那筆」→ {"intent":"delete_last","amount":null,"item":"股票","category":null,"payer":null,"split":{"type":"unspecified"},"date":null}
