@@ -56,11 +56,25 @@ export const fixtures: Fixture[] = [
   },
   { text: '幫他買耳機 1200', expected: expense(1200, '耳機', '日用品', { split: { type: 'other_all' } }) },
   { text: '高鐵 2980 算他的', expected: expense(2980, '高鐵', '交通', { split: { type: 'other_all' } }) },
+  {
+    text: '@Bob 買了股票 50萬元',
+    expected: expense(500000, '股票', '其他', { payer: 'other', split: { type: 'other_all' } }),
+    note: '「某人買了 X」：他付、他全額負擔',
+  },
+  {
+    text: '熊熊買南亞科 花了300000',
+    expected: expense(300000, '南亞科', '其他', { payer: 'other', split: { type: 'other_all' } }),
+    note: '不認得的暱稱當作另一人',
+  },
+  { text: '我買了球鞋 3200', expected: expense(3200, '球鞋', '日用品', { split: { type: 'sender_all' } }) },
+  { text: '他買了晚餐 300 對半', expected: expense(300, '晚餐', '餐飲', { payer: 'other', split: { type: 'half' } }), note: '有講分法就照講的' },
   { text: '飲料 65', expected: expense(65, '飲料', '餐飲'), note: '沒講分法：一定要是 unspecified' },
 
   // 修正
   { text: '刪掉上一筆', expected: simple('delete_last') },
   { text: '剛剛那筆不算', expected: simple('delete_last') },
+  { text: '刪掉南亞科那筆開銷', expected: simple('delete_last', { item: '南亞科' }), note: '指名項目' },
+  { text: '刪掉股票支出', expected: simple('delete_last', { item: '股票' }) },
   { text: '上一筆改成 520', expected: simple('edit_last', { amount: 520 }) },
 
   // 結算與還款
@@ -78,6 +92,12 @@ export const fixtures: Fixture[] = [
   },
 
   // 看不懂
-  { text: '今天好累', expected: simple('unknown') },
+  { text: '今天好累', expected: simple('chat'), note: '閒聊：bot 不回覆' },
+  { text: 'xddddd', expected: simple('chat') },
+  { text: '看來自然語言記帳有很長一條路要走', expected: simple('chat') },
+  { text: '它背後有串AI嗎', expected: simple('chat') },
+  { text: '有', expected: simple('chat') },
+  { text: 'haiku', expected: simple('chat') },
+  { text: '清空所有紀錄', expected: simple('unknown'), note: '想操作帳本但做不到' },
   { text: '晚餐', expected: simple('unknown'), note: '支出沒有金額' },
 ];

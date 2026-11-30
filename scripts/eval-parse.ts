@@ -24,6 +24,7 @@ function strictDiffs(expected: Parsed, actual: Parsed): string[] {
     check('payer', expected.payer, actual.payer);
     check('date', expected.date, actual.date);
   }
+  if (expected.intent === 'delete_last') check('item', expected.item, actual.item);
   if (expected.intent === 'expense' || expected.intent === 'split_answer') {
     if (expected.split.type === 'ratio' && actual.split.type === 'ratio') {
       const close = Math.abs(expected.split.sender_ratio - actual.split.sender_ratio) < 1e-6;
@@ -49,7 +50,9 @@ async function main() {
     console.error('缺少 OPENAI_API_KEY');
     process.exit(2);
   }
-  const parser = createParser(apiKey);
+  // EVAL_EFFORT=low 可以比較開推理後的結果；預設跟正式環境一樣。
+  const effort = process.env.EVAL_EFFORT as 'none' | 'low' | 'medium' | undefined;
+  const parser = createParser(apiKey, { effort });
   let failed = 0;
   const latencies: number[] = [];
 

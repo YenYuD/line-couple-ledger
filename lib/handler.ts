@@ -26,7 +26,7 @@ import {
   type Member,
 } from './ledger';
 import type { LineApi, LineEvent } from './line';
-import { normalizeParsed, ParseTimeoutError, UNKNOWN, type Parsed, type Parser } from './parse';
+import { CHAT, normalizeParsed, ParseTimeoutError, type Parsed, type Parser } from './parse';
 import {
   amountsMismatch,
   balanceText,
@@ -137,7 +137,8 @@ async function handleText(
   }
 
   const today = taipeiToday(deps.now());
-  let parsed: Parsed = UNKNOWN;
+  // 太長的訊息當作閒聊，不回覆。
+  let parsed: Parsed = CHAT;
   if (rawText.length <= MAX_TEXT_LENGTH) {
     try {
       // LLM 只收到訊息文字、今天的日期、另一位成員的顯示名稱。
@@ -165,7 +166,10 @@ async function dispatch(ctx: Ctx, parsed: Parsed, joinedNote: string): Promise<O
     case 'repayment':
       return recordRepayment(ctx, parsed);
     case 'delete_last':
-      return deleteLast(ctx);
+      return deleteLast(ctx, parsed);
+    case 'chat':
+      // 閒聊不回覆，群組才不會被「我沒看懂」洗版。剛加入帳本的那一則例外。
+      return joinedNote ? [text('現在可以開始記帳了，例如：晚餐 480')] : [];
     case 'edit_last':
       return editLast(ctx, parsed);
     default: {
@@ -343,12 +347,22 @@ async function recordRepayment(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> 
 // ── 刪除與修改上一筆 ────────────────────────────────────
 // 「上一筆」是整本帳最近一筆沒被刪除的記錄，不分是誰記的，支出與還款都算。
 
-async function deleteLast(ctx: Ctx): Promise<OutMessage[]> {
+async function deleteLast(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
   const { deps, ledger, members } = ctx;
   const last = await getLastEntry(deps.db, ledger.id);
   if (!last) return [text(MSG.nothingToDelete)];
+  // 指名了項目（「刪掉股票那筆」）卻跟上一筆對不上時不刪，避免刪錯。
+  if (parsed.item && !sameItem(parsed.item, last.item)) {
+    return [text(`上一筆是「${entryTitle(last, members)}」，不是「${parsed.item}」。我只能刪上一筆，確定要刪的話請傳「刪掉上一筆」`)];
+  }
   await markDeleted(deps.db, ledger.id, last.id);
   return [text(`已刪除：${entryTitle(last, members)}`)];
+}
+
+function sameItem(wanted: string, actual: string | null): boolean {
+  const a = wanted.trim().toLowerCase();
+  const b = (actual ?? '').trim().toLowerCase();
+  return a !== '' && b !== '' && (a.includes(b) || b.includes(a));
 }
 
 async function editLast(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {

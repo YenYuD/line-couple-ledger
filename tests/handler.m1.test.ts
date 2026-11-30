@@ -268,7 +268,7 @@ describe('沒講分法：帳本設為「每次問我」或還沒選', () => {
   it('等自訂分法時傳了看不懂的話，提醒是哪一筆在等', async () => {
     const ask = await s.send(EMILY, '晚餐 480');
     await s.tap(buttonData(ask, '自訂'));
-    expect(texts(await s.send(EMILY, '今天好累'))[0]).toContain(
+    expect(texts(await s.send(EMILY, '怪訊息'))[0]).toContain(
       '我沒看懂。如果是要回答「晚餐 480」的分法，請用像「我 300 他 180」的說法',
     );
   });
@@ -345,9 +345,29 @@ describe('看不懂、逾時與 LLM 輸出驗證', () => {
   beforeEach(() => s.bothSayHi());
 
   it('看不懂時不寫入任何資料', async () => {
-    expect(texts(await s.send(EMILY, '今天好累'))).toEqual([MSG.notUnderstood]);
+    expect(texts(await s.send(EMILY, '清空所有紀錄'))).toEqual([MSG.notUnderstood]);
     expect(texts(await s.send(EMILY, '晚餐'))).toEqual([MSG.notUnderstood]);
     expect(await s.entries()).toEqual([]);
+  });
+
+  it('閒聊不回覆，也不寫入資料', async () => {
+    expect(await s.send(EMILY, '今天好累')).toEqual([]);
+    expect(await s.send(BOB, 'xddddd')).toEqual([]);
+    expect(await s.entries()).toEqual([]);
+  });
+
+  it('有待確認的記錄或正在等自訂分法時，閒聊一樣不回覆', async () => {
+    await s.tap('setting:default_split:ask');
+    const ask = await s.send(EMILY, '晚餐 480');
+    expect(await s.send(BOB, '今天好累')).toEqual([]);
+    await s.tap(buttonData(ask, '自訂'));
+    expect(await s.send(BOB, '今天好累')).toEqual([]);
+  });
+
+  it('「某人買了 X」：他付、算他的，不套用預設對半', async () => {
+    await s.tap('setting:default_split:half');
+    expect(texts(await s.send(EMILY, '@Bob 買了股票 50萬元'))).toEqual(['已記：股票 500,000\nBob 付，算 Bob 的']);
+    expect(texts(await s.send(EMILY, '結算'))).toEqual(['結算：目前沒有差額，不用轉帳']);
   });
 
   it('LLM 逾時：回覆請再傳一次，不寫入', async () => {
@@ -373,7 +393,7 @@ describe('看不懂、逾時與 LLM 輸出驗證', () => {
 
   it('太長的訊息不送去解析', async () => {
     const before = s.parser.calls.length;
-    expect(texts(await s.send(EMILY, '長'.repeat(301)))).toEqual([MSG.notUnderstood]);
+    expect(await s.send(EMILY, '長'.repeat(301))).toEqual([]);
     expect(s.parser.calls.length).toBe(before);
   });
 
