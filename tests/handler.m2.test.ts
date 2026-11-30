@@ -63,6 +63,16 @@ describe('刪除上一筆', () => {
     expect((await s.entries()).map((e) => e.status)).toEqual(['confirmed', 'deleted']);
   });
 
+  it('指名項目的刪除：跟上一筆對得上才刪', async () => {
+    await s.send(EMILY, '@Bob 買了股票 50萬元');
+    expect(texts(await s.send(EMILY, '刪掉南亞科那筆開銷'))).toEqual([
+      '上一筆是「股票 500,000」，不是「南亞科」。我只能刪上一筆，確定要刪的話請傳「刪掉上一筆」',
+    ]);
+    expect(await s.entries()).toMatchObject([{ status: 'confirmed' }]);
+    expect(texts(await s.send(EMILY, '刪掉股票支出'))).toEqual(['已刪除：股票 500,000']);
+    expect(await s.entries()).toMatchObject([{ status: 'deleted' }]);
+  });
+
   it('連續刪兩次會往前刪', async () => {
     await s.send(EMILY, '晚餐 480 對半');
     await s.send(BOB, '電影 600 我請');
@@ -150,7 +160,7 @@ describe('待確認提醒', () => {
     expect(texts(await s.send(BOB, '電影 600 我請'))).toEqual([
       '已記：電影 600\nBob 付，算 Bob 的\n還有 1 筆沒選分法：晚餐 480',
     ]);
-    expect(texts(await s.send(BOB, '今天好累'))).toEqual([`${MSG.notUnderstood}\n還有 1 筆沒選分法：晚餐 480`]);
+    expect(texts(await s.send(BOB, '怪訊息'))).toEqual([`${MSG.notUnderstood}\n還有 1 筆沒選分法：晚餐 480`]);
   });
 
   it('剛問分法的那一則不重複提醒同一筆，但會提醒更早的', async () => {
@@ -178,7 +188,7 @@ describe('待確認提醒', () => {
   it('正在等自訂分法的那一筆，在相關回覆裡不重複提醒', async () => {
     const ask = await s.send(EMILY, '晚餐 480');
     expect(texts(await s.tap(buttonData(ask, '自訂')))).toEqual(['「晚餐 480」要怎麼分？請輸入比例或金額，例如：我 300 他 180']);
-    expect(texts(await s.send(EMILY, '今天好累'))).toEqual([
+    expect(texts(await s.send(EMILY, '怪訊息'))).toEqual([
       '我沒看懂。如果是要回答「晚餐 480」的分法，請用像「我 300 他 180」的說法',
     ]);
   });
