@@ -126,7 +126,7 @@ describe('個人帳本與群組帳本互不相干', () => {
     await s.send(EMILY, '晚餐 480');
     await s.dm(EMILY, '昨天的計程車 250');
     expect(texts(await s.send(EMILY, '結算'))).toEqual(['結算：Emily 多付 240。Bob 轉 240 給 Emily 即可結清']);
-    expect(texts(await s.send(EMILY, '報表'))[0]).toContain('11 月共同支出：480（1 筆）');
+    expect(texts(await s.send(EMILY, '報表'))[0]).toContain('11 月報表（1 筆）\nEmily 花了 240、Bob 花了 240\n共同開銷 480');
     expect(texts(await s.dm(EMILY, '報表'))[0]).toContain('11 月個人花費：250（1 筆）');
   });
 });
@@ -165,15 +165,30 @@ describe('月報', () => {
     expect(texts(await s.dm(EMILY, '報表'))).toEqual(['12 月個人花費：還沒有記錄']);
   });
 
-  it('群組：只算共同支出，個人花費、還款、還沒選分法的不算', async () => {
+  it('群組：每個人花了多少、共同開銷、各分類；還款和還沒選分法的不算', async () => {
     await s.bothSayHi();
     await s.send(EMILY, '晚餐 480 對半');
     await s.send(BOB, '幫他買耳機 1200'); // Bob 付、算 Emily 的：是共同帳
-    await s.send(EMILY, '午餐 120 自己的'); // 個人花費
+    await s.send(EMILY, '午餐 120 自己的'); // Emily 的個人花費
     await s.send(EMILY, '還款 2000');
     await s.send(EMILY, '飲料 65'); // 還沒選分法
     const reply = await s.send(BOB, '報表');
-    expect(texts(reply)[0]).toContain('11 月共同支出：1,680（2 筆）\n日用品 1,200、餐飲 480\n日用品佔 71%');
+    expect(texts(reply)[0]).toContain(
+      '11 月報表（3 筆）\nEmily 花了 1,560、Bob 花了 240\n共同開銷 1,680\n各分類：日用品 1,200、餐飲 600\n日用品佔 67%',
+    );
+    expect(reply[0]).toMatchObject({
+      card: {
+        kind: 'report',
+        title: '11 月報表',
+        rows: [
+          { label: 'Emily 花了', amount: 1560 },
+          { label: 'Bob 花了', amount: 240 },
+          { label: '共同開銷', amount: 1680 },
+        ],
+      },
+    });
+    const json = JSON.stringify(toLineMessages(reply));
+    for (const piece of ['Emily 花了', 'NT$1,560', '共同開銷', 'NT$1,680', '各分類']) expect(json).toContain(piece);
   });
 
   it('LLM 給了不存在的日期時當作這個月', async () => {

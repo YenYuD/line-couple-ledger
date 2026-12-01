@@ -42,6 +42,8 @@ export const sampleCards: Record<string, OutMessage> = {
       month: '2026-11',
       total: 12860,
       count: 31,
+      spent: { 'U-a': 6800, 'U-b': 6060 },
+      shared: 11200,
       weeks: [2900, 3460, 2800, 3700],
       categories: [
         { name: '餐飲', amount: 6240 },
@@ -50,13 +52,13 @@ export const sampleCards: Record<string, OutMessage> = {
         { name: '交通', amount: 1540 },
       ],
     },
-    'shared',
+    members,
   ),
   reportOneWeek: reportMessage(
-    { month: '2026-11', total: 120, count: 1, weeks: [0, 0, 0, 120], categories: [{ name: '餐飲', amount: 120 }] },
-    'personal',
+    { month: '2026-11', total: 120, count: 1, spent: { 'U-a': 120 }, shared: 0, weeks: [0, 0, 0, 120], categories: [{ name: '餐飲', amount: 120 }] },
+    null,
   ),
-  reportEmpty: reportMessage({ month: '2026-11', total: 0, count: 0, weeks: [0, 0, 0, 0], categories: [] }, 'personal'),
+  reportEmpty: reportMessage({ month: '2026-11', total: 0, count: 0, spent: {}, shared: 0, weeks: [0, 0, 0, 0], categories: [] }, null),
   personalEntry: personalEntryMessage({ ...lunch, category: '餐飲', occurredOn: '2026-11-29' }, today),
   entryWithNotes: (() => {
     const card = entryMessage({ ...lunch, occurredOn: '2026-11-29' }, members, today, '已修改分法');
