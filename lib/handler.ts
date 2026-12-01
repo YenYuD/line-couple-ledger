@@ -4,7 +4,7 @@
  */
 import { computeNets, summarizeBalance, summarizeShared } from './balance';
 import { isValidYmd, taipeiToday } from './dates';
-import { categoryEntries, entriesFor, monthReport } from './report';
+import { entriesFor, monthReport } from './report';
 import type { Db } from './db';
 import {
   addMember,
@@ -34,7 +34,6 @@ import {
   deleteQuestion,
   entryMessage,
   personalEntryMessage,
-  reportDetailText,
   reportMessage,
   editedText,
   entryTitle,
@@ -149,8 +148,6 @@ async function handlePersonalEvent(event: LineEvent, userId: string, deps: Handl
   if (event.type === 'follow') return [text(MSG.personalWelcome)];
 
   if (event.type === 'postback') {
-    const report = await reportByButton(deps, ledgerId, await getMembers(deps.db, ledgerId), event.postback?.data ?? '', 'personal');
-    if (report) return report;
     const remove = DELETE.exec(event.postback?.data ?? '');
     if (!remove?.[1]) return [];
     const members = await getMembers(deps.db, ledgerId);
@@ -241,37 +238,15 @@ async function showReport(ctx: Ctx, parsed: Parsed, scope: 'shared' | 'personal'
 }
 
 const REPORT_WHO = /^report:(\d{4}-\d{2}):who:(.+)$/;
-const REPORT_CATEGORY = /^report:(\d{4}-\d{2}):cat:([^:]+)(?::(.+))?$/;
 
-/**
- * 月報卡上的點擊：點名字看那個人自己的分類，點分類看明細。
- * scope 是 personal 時（一對一的個人帳本）明細不寫誰付、怎麼分。不是月報的按鈕回 null。
- */
-async function reportByButton(
-  deps: HandlerDeps,
-  ledgerId: string,
-  members: Member[],
-  data: string,
-  scope: 'shared' | 'personal',
-): Promise<OutMessage[] | null> {
+/** 月報卡上點名字：看那個人自己負擔的分類。不是這個按鈕回 null。 */
+async function reportByButton(deps: HandlerDeps, ledgerId: string, members: Member[], data: string): Promise<OutMessage[] | null> {
   const who = REPORT_WHO.exec(data);
-  if (who?.[1] && who[2]) {
-    const person = members.find((m) => m.userId === who[2]);
-    if (!person) return [];
-    const entries = entriesFor(await listConfirmedEntries(deps.db, ledgerId), person.userId);
-    return [reportMessage(monthReport(entries, who[1]), members, person)];
-  }
-  const category = REPORT_CATEGORY.exec(data);
-  if (category?.[1] && category[2]) {
-    const person = category[3] ? members.find((m) => m.userId === category[3]) : undefined;
-    if (category[3] && !person) return [];
-    const all = await listConfirmedEntries(deps.db, ledgerId);
-    // 看某個人的明細時：只留他有分攤的記錄，但保留原本的金額與分攤，才能註明總額。
-    const mine = person ? all.filter((entry) => (entry.shares?.[person.userId] ?? 0) > 0) : all;
-    const entries = categoryEntries(mine, category[1], category[2]);
-    return [text(reportDetailText(category[1], category[2], entries, scope === 'shared' ? members : null, person))];
-  }
-  return null;
+  if (!who?.[1] || !who[2]) return null;
+  const person = members.find((m) => m.userId === who[2]);
+  if (!person) return [];
+  const entries = entriesFor(await listConfirmedEntries(deps.db, ledgerId), person.userId);
+  return [reportMessage(monthReport(entries, who[1]), members, person)];
 }
 
 // ── 成員登記 ────────────────────────────────────────────
@@ -693,7 +668,7 @@ async function handlePostback(
     return withReminder(deps, ledgerId, members, [text(confirm)]);
   }
 
-  const report = await reportByButton(deps, ledgerId, members, data, 'shared');
+  const report = await reportByButton(deps, ledgerId, members, data);
   if (report) return report;
 
   const settleMatch = SETTLE.exec(data);

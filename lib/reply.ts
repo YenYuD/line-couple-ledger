@@ -31,10 +31,10 @@ export type ReportCard = {
   title: string;
   total: number;
   /** 兩人帳本：每個人花了多少、共同開銷多少。有這個就不顯示大大的總額。 */
+  /** data：點這一列時送出的 postback（看那個人自己的分類）。 */
   rows?: { label: string; amount: number; data?: string }[];
   weeks: number[];
-  /** data：點這一列時送出的 postback（看明細）。 */
-  categories: { name: string; amount: number; data?: string }[];
+  categories: { name: string; amount: number }[];
   /** 提示哪裡可以點。 */
   hint?: string;
   note: string;
@@ -157,12 +157,11 @@ function tap(data: string | undefined, label: string): { action?: messagingApi.P
 }
 
 /** 一個分類一列：名稱、金額、佔最大分類多少的橫條。 */
-function categoryRow(category: { name: string; amount: number; data?: string }, max: number): Flex {
+function categoryRow(category: { name: string; amount: number }, max: number): Flex {
   return {
     type: 'box',
     layout: 'vertical',
     spacing: 'xs',
-    ...tap(category.data, category.name),
     contents: [
       {
         type: 'box',
@@ -557,11 +556,8 @@ export function reportMessage(report: MonthReport, members: Person[] | null, foc
   }
   const note = reportInsight(report);
   const categoryText = report.categories.map((c) => `${c.name} ${fmt(c.amount)}`).join('、');
-  // 點分類看明細；兩人帳本的總表另外可以點名字，看那個人自己的分類。
-  const categories = report.categories.map((c) => ({
-    ...c,
-    data: `report:${report.month}:cat:${c.name}${focus ? `:${focus.userId}` : ''}`,
-  }));
+  // 兩人帳本的總表可以點名字，看那個人自己的分類。
+  const categories = report.categories;
   const rows =
     members && !focus
       ? [
@@ -583,43 +579,13 @@ export function reportMessage(report: MonthReport, members: Person[] | null, foc
       ]
     : [`${title}：${fmt(report.total)}（${report.count} 筆）`, categoryText, note];
   const baseText = lines.filter(Boolean).join('\n');
-  const hint = rows ? '點名字看個人的分類，點分類看明細' : '點分類看明細';
+  const hint = rows ? '點名字看個人的分類' : undefined;
   return {
     type: 'buttons',
     text: baseText,
     buttons: [],
     card: { kind: 'report', title, total: report.total, rows, weeks: report.weeks, categories, hint, note, baseText },
   };
-}
-
-const DETAIL_MAX_LINES = 30;
-
-/**
- * 某個分類的明細（純文字）：
- *   12 月餐飲：703（3 筆）
- *   12/1 早餐 35｜Bob 付，算 Bob 的
- *   12/1 晚餐 260｜Bob 付，各 130
- * focus：只看某個人負擔的部分，金額是他的分攤，跟總額不同時在後面註明。
- * 個人帳本（members 是 null）不寫誰付、怎麼分。
- */
-export function reportDetailText(
-  month: string,
-  category: string,
-  entries: EntryLike[],
-  members: Person[] | null,
-  focus?: Person,
-): string {
-  const title = `${monthNumber(month)} 月${focus ? ` ${focus.displayName} 的` : ''}${category}`;
-  if (entries.length === 0) return `${title}：沒有記錄`;
-  const amountOf = (entry: EntryLike) => (focus ? (entry.shares?.[focus.userId] ?? 0) : entry.amount);
-  const total = entries.reduce((sum, entry) => sum + amountOf(entry), 0);
-  const lines = entries.slice(0, DETAIL_MAX_LINES).map((entry) => {
-    const head = `${monthDay(entry.occurredOn)} ${entry.item ?? '支出'} ${fmt(amountOf(entry))}`;
-    if (focus) return amountOf(entry) === entry.amount ? head : `${head}（總額 ${fmt(entry.amount)}）`;
-    return members ? `${head}｜${nameOf(members, entry.payerId)} 付，${sharesText(entry, members)}` : head;
-  });
-  if (entries.length > DETAIL_MAX_LINES) lines.push(`…還有 ${entries.length - DETAIL_MAX_LINES} 筆`);
-  return [`${title}：${fmt(total)}（${entries.length} 筆）`, ...lines].join('\n');
 }
 
 export function resplitButton(entryId: string): OutButton {
