@@ -3,6 +3,8 @@ import {
   balanceMessage,
   deleteQuestion,
   entryMessage,
+  personalEntryMessage,
+  reportMessage,
   settingsQuestion,
   splitQuestion,
   type OutMessage,
@@ -35,6 +37,27 @@ export const sampleCards: Record<string, OutMessage> = {
   ),
   settled: balanceMessage({ settled: true }, { total: 5400, count: 12, paid: { 'U-a': 2700, 'U-b': 2700 } }, members),
   delete: deleteQuestion(lunch, members),
+  report: reportMessage(
+    {
+      month: '2026-11',
+      total: 12860,
+      count: 31,
+      weeks: [2900, 3460, 2800, 3700],
+      categories: [
+        { name: '餐飲', amount: 6240 },
+        { name: '日用品', amount: 2980 },
+        { name: '娛樂', amount: 2100 },
+        { name: '交通', amount: 1540 },
+      ],
+    },
+    'shared',
+  ),
+  reportOneWeek: reportMessage(
+    { month: '2026-11', total: 120, count: 1, weeks: [0, 0, 0, 120], categories: [{ name: '餐飲', amount: 120 }] },
+    'personal',
+  ),
+  reportEmpty: reportMessage({ month: '2026-11', total: 0, count: 0, weeks: [0, 0, 0, 0], categories: [] }, 'personal'),
+  personalEntry: personalEntryMessage({ ...lunch, category: '餐飲', occurredOn: '2026-11-29' }, today),
   entryWithNotes: (() => {
     const card = entryMessage({ ...lunch, occurredOn: '2026-11-29' }, members, today, '已修改分法');
     return { ...card, text: `已把 阿哲 加入帳本。\n${card.text}\n還有 1 筆沒選分法：晚餐 480` };

@@ -1,6 +1,7 @@
 import type { messagingApi } from '@line/bot-sdk';
 import type { Balance, SharedSummary } from './balance';
 import { monthDay } from './dates';
+import { monthNumber, reportInsight, type MonthReport } from './report';
 
 /**
  * bot 要回的訊息，用跟 LINE 格式無關的簡單結構表示。
@@ -22,7 +23,18 @@ export type Card =
       paid: { name: string; amount: number }[];
       transfer?: { from: string; to: string; amount: number };
       baseText: string;
-    };
+    }
+  /** 月報：總額、每週長條、各分類橫條。 */
+  | ReportCard;
+export type ReportCard = {
+  kind: 'report';
+  title: string;
+  total: number;
+  weeks: number[];
+  categories: { name: string; amount: number }[];
+  note: string;
+  baseText: string;
+};
 export type OutMessage =
   /** about：這則回覆正在談的那筆記錄的 id（用來避免待確認提醒重複提到同一筆）。 */
   | { type: 'text'; text: string; about?: string }
@@ -131,7 +143,90 @@ function extras(full: string, base: string): { before: string; after: string } {
   return { before: full.slice(0, at).trim(), after: full.slice(at + base.length).trim() };
 }
 
+const BAR_MAX_PX = 90;
+
+/** 月報的圖：上面四根每週長條（最高的那根用紅色），下面每個分類一條橫條。 */
+function reportBody(card: ReportCard): Flex[] {
+  const contents: Flex[] = [
+    t(card.title, { size: 'xs', color: C.muted }),
+    t(nt(card.total), { size: 'xxl', weight: 'bold', wrap: false }),
+  ];
+  if (card.total === 0) return [...contents, t(card.note, { color: C.muted })];
+
+  const maxWeek = Math.max(...card.weeks, 1);
+  const busiest = card.weeks.indexOf(Math.max(...card.weeks));
+  contents.push({
+    type: 'box',
+    layout: 'horizontal',
+    spacing: 'md',
+    contents: card.weeks.map(
+      (amount, index): Box => ({
+        type: 'box',
+        layout: 'vertical',
+        flex: 1,
+        spacing: 'sm',
+        contents: [
+          {
+            type: 'box',
+            layout: 'vertical',
+            height: `${BAR_MAX_PX}px`,
+            justifyContent: 'flex-end',
+            contents: [
+              {
+                type: 'box',
+                layout: 'vertical',
+                height: `${amount > 0 ? Math.max(4, Math.round((amount / maxWeek) * BAR_MAX_PX)) : 2}px`,
+                backgroundColor: amount === 0 ? C.line : index === busiest ? C.red : C.navy,
+                cornerRadius: '4px',
+                contents: [],
+              },
+            ],
+          },
+          t(`第 ${index + 1} 週`, { size: 'xxs', color: C.muted, align: 'center', wrap: false }),
+        ],
+      }),
+    ),
+  });
+
+  const maxCategory = Math.max(...card.categories.map((c) => c.amount), 1);
+  for (const category of card.categories) {
+    contents.push({
+      type: 'box',
+      layout: 'vertical',
+      spacing: 'xs',
+      contents: [
+        {
+          type: 'box',
+          layout: 'horizontal',
+          contents: [t(category.name, { flex: 1 }), t(nt(category.amount), { align: 'end', flex: 0, wrap: false })],
+        },
+        {
+          type: 'box',
+          layout: 'vertical',
+          height: '6px',
+          backgroundColor: C.line,
+          cornerRadius: '3px',
+          contents: [
+            {
+              type: 'box',
+              layout: 'vertical',
+              height: '6px',
+              width: `${Math.max(2, Math.round((category.amount / maxCategory) * 100))}%`,
+              backgroundColor: C.navy,
+              cornerRadius: '3px',
+              contents: [],
+            },
+          ],
+        },
+      ],
+    });
+  }
+  if (card.note) contents.push(t(card.note, { color: C.muted }));
+  return contents;
+}
+
 function cardBody(card: Card): Flex[] {
+  if (card.kind === 'report') return reportBody(card);
   if (card.kind === 'entry') {
     return [
       t(card.status, { size: 'xs', weight: 'bold', color: C.green }),
@@ -289,6 +384,10 @@ export const MSG = {
   noSender: '我認不出這則訊息是誰傳的，請更新 LINE 後再試一次',
   outsideGroup:
     '我是記帳君，要在群組裡才能記帳。請建一個群組，把你、另一半和我加進去，然後直接傳「晚餐 480」這樣的訊息。',
+  personalWelcome:
+    '嗨，我是記帳君。\n在這裡直接傳「午餐 120」就能記你自己的帳，只有你看得到。傳「報表」看這個月花了多少。\n想跟另一半分帳的話，建一個群組把你們兩個和我加進去。',
+  personalHelp: '我沒看懂。記一筆請傳「午餐 120」，看這個月的花費請傳「報表」',
+  personalNoSplit: '這裡是你的個人帳本，沒有分帳和結算。想看花費請傳「報表」；要跟另一半分帳，請在兩個人的群組裡記',
   customPrompt: '請輸入比例或金額，例如：我 300 他 180',
   customNotUnderstood: '我沒看懂分法。請輸入比例或金額，例如：我 300 他 180',
   noPending: '目前沒有等待選分法的記錄',
@@ -365,6 +464,53 @@ export function splitQuestion(entry: EntryLike, members: Person[], question = '�
       { label: `算 ${clip(nonPayer, 12)} 的`, data: `split:${entry.id}:other` },
       { label: '自訂', data: `split:${entry.id}:custom` },
     ],
+  };
+}
+
+/** 個人帳本記下的一筆：沒有分法，只有分類，下面只有「刪除」。 */
+export function personalEntryMessage(entry: EntryLike & { category?: string | null }, today: string): OutMessage {
+  const date = entry.occurredOn === today ? '' : `（${monthDay(entry.occurredOn)}）`;
+  const baseText = `已記：${entry.item ?? '支出'} ${fmt(entry.amount)}${date}`;
+  const rows = [{ label: '分類', value: entry.category ?? '其他' }];
+  if (entry.occurredOn !== today) rows.push({ label: '日期', value: monthDay(entry.occurredOn) });
+  return {
+    type: 'buttons',
+    text: baseText,
+    buttons: [deleteButton(entry.id)],
+    card: { kind: 'entry', status: '已記下', item: entry.item ?? '支出', amount: entry.amount, rows, baseText },
+  };
+}
+
+/**
+ * 月報卡。scope 決定標題：兩人帳本是「共同支出」，個人帳本是「個人花費」。
+ * 純文字版本：
+ *   11 月共同支出：12,860（8 筆）
+ *   餐飲 6,240、日用品 2,980
+ *   餐飲佔 49%，第 4 週花最多
+ */
+export function reportMessage(report: MonthReport, scope: 'shared' | 'personal'): OutMessage {
+  const title = `${monthNumber(report.month)} 月${scope === 'shared' ? '共同支出' : '個人花費'}`;
+  if (report.count === 0) {
+    const baseText = `${title}：還沒有記錄`;
+    return {
+      type: 'buttons',
+      text: baseText,
+      buttons: [],
+      card: { kind: 'report', title, total: 0, weeks: report.weeks, categories: [], note: '這個月還沒有記錄', baseText },
+    };
+  }
+  const note = reportInsight(report);
+  const lines = [
+    `${title}：${fmt(report.total)}（${report.count} 筆）`,
+    report.categories.map((c) => `${c.name} ${fmt(c.amount)}`).join('、'),
+    note,
+  ].filter(Boolean);
+  const baseText = lines.join('\n');
+  return {
+    type: 'buttons',
+    text: baseText,
+    buttons: [],
+    card: { kind: 'report', title, total: report.total, weeks: report.weeks, categories: report.categories, note, baseText },
   };
 }
 

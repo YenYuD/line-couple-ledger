@@ -488,9 +488,9 @@ describe('多帳本隔離與群組以外的訊息', () => {
     expect(texts(await s.tap('resplit:not-a-uuid'))).toEqual([MSG.entryNotFound]);
   });
 
-  it('私訊時回覆使用說明，不建立帳本', async () => {
+  it('多人聊天室（room）回覆使用說明，不建立帳本', async () => {
     const reply = await handleEvent(
-      { type: 'message', replyToken: 'rt', source: { type: 'user', userId: EMILY }, message: { type: 'text', text: '晚餐 480' } },
+      { type: 'message', replyToken: 'rt', source: { type: 'room', roomId: 'R1', userId: EMILY }, message: { type: 'text', text: '晚餐 480' } },
       s.deps,
     );
     expect(texts(reply)).toEqual([MSG.outsideGroup]);

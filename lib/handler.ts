@@ -3,7 +3,8 @@
  * 這裡不直接寫 SQL（都透過 lib/ledger.ts），也不算錢（lib/split.ts、lib/balance.ts）。
  */
 import { computeNets, summarizeBalance, summarizeShared } from './balance';
-import { taipeiToday } from './dates';
+import { isValidYmd, taipeiToday } from './dates';
+import { monthReport } from './report';
 import type { Db } from './db';
 import {
   addMember,
@@ -32,6 +33,8 @@ import {
   balanceMessage,
   deleteQuestion,
   entryMessage,
+  personalEntryMessage,
+  reportMessage,
   editedText,
   entryTitle,
   mentionedEntryIds,
@@ -68,8 +71,9 @@ type Ctx = {
 
 export async function handleEvent(event: LineEvent, deps: HandlerDeps): Promise<OutMessage[]> {
   const source = event.source;
+  if (source?.type === 'user' && source.userId) return handlePersonalEvent(event, source.userId, deps);
   if (source?.type !== 'group' || !source.groupId) {
-    // bot 只在群組裡記帳；私訊（或加好友）時回覆使用說明，不建立帳本。
+    // 多人聊天室（room）等其他來源：回覆使用說明，不建立帳本。
     return event.type === 'message' || event.type === 'follow' ? [text(MSG.outsideGroup)] : [];
   }
   const ledgerId = source.groupId;
@@ -86,6 +90,92 @@ export async function handleEvent(event: LineEvent, deps: HandlerDeps): Promise<
     default:
       return [];
   }
+}
+
+// ── 一對一聊天：個人帳本 ────────────────────────────────
+// 帳本的 id 就是使用者自己的 userId，成員只有他一個人。每一筆都是自己付、算自己的，
+// 所以沒有分法、結算和還款；能做的是記一筆、刪改上一筆、看月報。
+
+async function handlePersonalEvent(event: LineEvent, userId: string, deps: HandlerDeps): Promise<OutMessage[]> {
+  const ledgerId = userId;
+  if (event.type === 'follow') return [text(MSG.personalWelcome)];
+
+  if (event.type === 'postback') {
+    const remove = DELETE.exec(event.postback?.data ?? '');
+    if (!remove?.[1]) return [];
+    const members = await getMembers(deps.db, ledgerId);
+    return deleteByButton(deps, ledgerId, members, remove[1], remove[2] === 'yes');
+  }
+
+  if (event.type !== 'message' || event.message?.type !== 'text' || !event.message.text) return [];
+  const ledger = await ensureLedger(deps.db, ledgerId);
+  let members = await getMembers(deps.db, ledgerId);
+  if (members.length === 0) {
+    const displayName = (await deps.line.getUserName(userId))?.trim() || '我';
+    await addMember(deps.db, ledgerId, { userId, displayName }, deps.now());
+    members = await getMembers(deps.db, ledgerId);
+  }
+  const sender = members.find((m) => m.userId === userId);
+  if (!sender) return [text(MSG.noSender)];
+
+  const rawText = event.message.text.trim();
+  const today = taipeiToday(deps.now());
+  let parsed: Parsed = CHAT;
+  if (rawText.length <= MAX_TEXT_LENGTH) {
+    try {
+      // 個人帳本沒有「對方」；名字只是讓 prompt 完整。
+      const output = await deps.parser.parse({ text: rawText, today, otherName: '對方', senderName: sender.displayName });
+      parsed = normalizeParsed(output);
+    } catch (error) {
+      if (error instanceof ParseTimeoutError) return [text(MSG.timeout)];
+      throw error;
+    }
+  }
+
+  const ctx: Ctx = { deps, ledger, members, sender, other: sender, today, rawText };
+  switch (parsed.intent) {
+    case 'expense': {
+      if (parsed.amount === null) return [text(MSG.personalHelp)];
+      // 不管句子裡說誰付、怎麼分，個人帳本的每一筆都是自己的。
+      const entry = await insertEntry(deps.db, ledgerId, {
+        kind: 'expense',
+        status: 'confirmed',
+        payerId: userId,
+        amount: parsed.amount,
+        item: parsed.item,
+        category: parsed.category ?? '其他',
+        shares: allShares(userId, parsed.amount),
+        occurredOn: parsed.date ?? today,
+        rawText,
+        createdBy: userId,
+        createdAt: deps.now(),
+      });
+      return [personalEntryMessage(entry, today)];
+    }
+    case 'report':
+      return showReport(ctx, parsed, 'personal');
+    case 'delete_last':
+      return deleteLast(ctx, parsed);
+    case 'edit_last':
+      return editLast(ctx, parsed);
+    case 'balance':
+    case 'settle_all':
+    case 'repayment':
+    case 'split_answer':
+      return [text(MSG.personalNoSplit)];
+    default:
+      // 一對一聊天裡每句話都是對 bot 說的，所以閒聊也回一句怎麼用。
+      return [text(MSG.personalHelp)];
+  }
+}
+
+// ── 月報 ────────────────────────────────────────────────
+
+async function showReport(ctx: Ctx, parsed: Parsed, scope: 'shared' | 'personal'): Promise<OutMessage[]> {
+  // 沒指定月份就是這個月；有指定時 LLM 會給那個月的某一天。
+  const month = (parsed.date && isValidYmd(parsed.date) ? parsed.date : ctx.today).slice(0, 7);
+  const entries = await listConfirmedEntries(ctx.deps.db, ctx.ledger.id);
+  return [reportMessage(monthReport(entries, month, { sharedOnly: scope === 'shared' }), scope)];
 }
 
 // ── 成員登記 ────────────────────────────────────────────
@@ -168,6 +258,8 @@ async function dispatch(ctx: Ctx, parsed: Parsed, joinedNote: string): Promise<O
       return answerSplit(ctx, parsed);
     case 'balance':
       return showBalance(ctx);
+    case 'report':
+      return showReport(ctx, parsed, 'shared');
     case 'repayment':
       return recordRepayment(ctx, parsed);
     case 'settle_all':
@@ -447,6 +539,22 @@ async function editLast(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
   return [text(editedText(last, updated, members), last.status === 'pending' ? last.id : undefined)];
 }
 
+/** 卡片上的「刪除」：第一次點先問，按「確定刪除」才刪。 */
+async function deleteByButton(
+  deps: HandlerDeps,
+  ledgerId: string,
+  members: Member[],
+  entryId: string,
+  confirmed: boolean,
+): Promise<OutMessage[]> {
+  const target = await getEntry(deps.db, ledgerId, entryId);
+  if (!target) return [text(MSG.entryNotFound)];
+  if (target.status === 'deleted') return [text(`這筆已經刪除了：${entryTitle(target, members)}`)];
+  if (!confirmed) return [deleteQuestion(target, members)];
+  await markDeleted(deps.db, ledgerId, target.id);
+  return [text(`已刪除：${entryTitle(target, members)}`)];
+}
+
 // ── 按鈕（postback）────────────────────────────────────
 
 const SETTING = /^setting:default_split:(half|ask)$/;
@@ -489,12 +597,7 @@ async function handlePostback(
 
   const remove = DELETE.exec(data);
   if (remove?.[1]) {
-    const target = await getEntry(deps.db, ledgerId, remove[1]);
-    if (!target) return [text(MSG.entryNotFound)];
-    if (target.status === 'deleted') return [text(`這筆已經刪除了：${entryTitle(target, members)}`)];
-    if (remove[2] === 'ask') return [deleteQuestion(target, members)];
-    await markDeleted(deps.db, ledgerId, target.id);
-    return withReminder(deps, ledgerId, members, [text(`已刪除：${entryTitle(target, members)}`)]);
+    return withReminder(deps, ledgerId, members, await deleteByButton(deps, ledgerId, members, remove[1], remove[2] === 'yes'));
   }
 
   const split = SPLIT.exec(data);
