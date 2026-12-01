@@ -211,6 +211,24 @@ describe('月報卡：點名字看個人的分類', () => {
     expect(texts(his)).toEqual(['11 月 Bob 的花費：365（2 筆）\n餐飲 240、交通 125\n餐飲佔 66%']);
   });
 
+  it('有對外網址時，個人的分類卡附圓餅圖與圖例；網址只帶比例', async () => {
+    s.deps.baseUrl = 'https://ledger.example.com';
+    const report = await s.send(EMILY, '報表');
+    // 總表不畫圓餅圖。
+    expect(JSON.stringify(toLineMessages(report))).not.toContain('/api/pie');
+    const mine = await s.tap(rowData(report, 'Emily 花了'));
+    expect(mine).toMatchObject([{ card: { pie: 'https://ledger.example.com/api/pie?p=712,214,74' } }]);
+    const json = JSON.stringify(toLineMessages(mine));
+    for (const piece of ['"type":"image"', '71%', '21%', '7%', 'NT$1,200']) expect(json).toContain(piece);
+    for (const secret of [EMILY, '1685', '1200"']) expect(String((mine[0] as { card?: { pie?: string } }).card?.pie)).not.toContain(secret);
+  });
+
+  it('對外網址不是 https 時不附圖', async () => {
+    s.deps.baseUrl = 'http://localhost:3000';
+    const mine = await s.tap(rowData(await s.send(EMILY, '報表'), 'Emily 花了'));
+    expect(JSON.stringify(toLineMessages(mine))).not.toContain('"type":"image"');
+  });
+
   it('只有名字那兩列可以點；卡片上有提示', async () => {
     const report = await s.send(EMILY, '報表');
     expect(rowData(report, '共同開銷')).toBe('');

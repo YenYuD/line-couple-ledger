@@ -53,6 +53,8 @@ export type HandlerDeps = {
   line: LineApi;
   parser: Parser;
   now: () => Date;
+  /** 這個服務對外的網址（https://…）。有的話個人分類卡會附圓餅圖；測試時沒有。 */
+  baseUrl?: string;
 };
 
 /** 超過這個長度的訊息不送去解析：記帳訊息不會這麼長，也避免貼上長文時白花 LLM 費用。 */
@@ -246,7 +248,7 @@ async function reportByButton(deps: HandlerDeps, ledgerId: string, members: Memb
   const person = members.find((m) => m.userId === who[2]);
   if (!person) return [];
   const entries = entriesFor(await listConfirmedEntries(deps.db, ledgerId), person.userId);
-  return [reportMessage(monthReport(entries, who[1]), members, person)];
+  return [reportMessage(monthReport(entries, who[1]), members, person, deps.baseUrl)];
 }
 
 // ── 成員登記 ────────────────────────────────────────────

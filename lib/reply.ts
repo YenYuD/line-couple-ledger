@@ -1,6 +1,7 @@
 import type { messagingApi } from '@line/bot-sdk';
 import type { Balance, SharedSummary } from './balance';
 import { monthDay } from './dates';
+import { PIE_MAX_PARTS, pieColor, pieUrl } from './pie';
 import { monthNumber, reportInsight, type MonthReport } from './report';
 
 /**
@@ -35,6 +36,8 @@ export type ReportCard = {
   rows?: { label: string; amount: number; data?: string }[];
   weeks: number[];
   categories: { name: string; amount: number }[];
+  /** 圓餅圖圖片的網址。有的話分類改用圓餅圖加圖例，不畫橫條。 */
+  pie?: string;
   /** 提示哪裡可以點。 */
   hint?: string;
   note: string;
@@ -190,6 +193,22 @@ function categoryRow(category: { name: string; amount: number }, max: number): F
   };
 }
 
+/** 圓餅圖的圖例：顏色點、名稱、佔比、金額。顏色順序跟圖片一致。 */
+function legendRow(category: { name: string; amount: number }, index: number, total: number): Flex {
+  return {
+    type: 'box',
+    layout: 'horizontal',
+    alignItems: 'center',
+    spacing: 'md',
+    contents: [
+      { type: 'box', layout: 'vertical', width: '10px', height: '10px', cornerRadius: '5px', backgroundColor: pieColor(index), flex: 0, contents: [] },
+      t(category.name, { flex: 1 }),
+      t(`${Math.round((category.amount / Math.max(total, 1)) * 100)}%`, { flex: 0, color: C.muted, size: 'xs', wrap: false }),
+      t(nt(category.amount), { align: 'end', flex: 0, wrap: false }),
+    ],
+  };
+}
+
 /** 四根每週長條，每根上面寫金額；最高的那根用紅色。 */
 function weekChart(weeks: number[]): Flex {
   const max = Math.max(...weeks, 1);
@@ -257,8 +276,13 @@ function reportBody(card: ReportCard): Flex[] {
 
   contents.push({ type: 'separator', color: C.line });
   contents.push(t('各分類', { size: 'xs', color: C.muted }));
-  const maxCategory = Math.max(...card.categories.map((c) => c.amount), 1);
-  for (const category of card.categories) contents.push(categoryRow(category, maxCategory));
+  if (card.pie) {
+    contents.push({ type: 'image', url: card.pie, size: '60%', aspectRatio: '1:1', aspectMode: 'fit', align: 'center' });
+    card.categories.forEach((category, index) => contents.push(legendRow(category, index, card.total)));
+  } else {
+    const maxCategory = Math.max(...card.categories.map((c) => c.amount), 1);
+    for (const category of card.categories) contents.push(categoryRow(category, maxCategory));
+  }
 
   if (card.weeks.filter((amount) => amount > 0).length > 1) {
     contents.push({ type: 'separator', color: C.line });
@@ -542,7 +566,7 @@ export function personalEntryMessage(entry: EntryLike & { category?: string | nu
  *   11 月個人花費：9,795（4 筆）
  *   居住 9,000、餐飲 545
  */
-export function reportMessage(report: MonthReport, members: Person[] | null, focus?: Person): OutMessage {
+export function reportMessage(report: MonthReport, members: Person[] | null, focus?: Person, baseUrl?: string): OutMessage {
   const m = monthNumber(report.month);
   const title = focus ? `${m} 月 ${focus.displayName} 的花費` : `${m} 月${members ? '報表' : '個人花費'}`;
   if (report.count === 0) {
@@ -580,11 +604,16 @@ export function reportMessage(report: MonthReport, members: Person[] | null, foc
     : [`${title}：${fmt(report.total)}（${report.count} 筆）`, categoryText, note];
   const baseText = lines.filter(Boolean).join('\n');
   const hint = rows ? '點名字看個人的分類' : undefined;
+  // 圓餅圖只用在個人的分類卡。圖片必須是 https；分類超過七種時顏色對不上，就不畫。
+  const pie =
+    focus && baseUrl?.startsWith('https://') && categories.length <= PIE_MAX_PARTS
+      ? (pieUrl(baseUrl, categories.map((c) => c.amount)) ?? undefined)
+      : undefined;
   return {
     type: 'buttons',
     text: baseText,
     buttons: [],
-    card: { kind: 'report', title, total: report.total, rows, weeks: report.weeks, categories, hint, note, baseText },
+    card: { kind: 'report', title, total: report.total, rows, weeks: report.weeks, categories, pie, hint, note, baseText },
   };
 }
 
