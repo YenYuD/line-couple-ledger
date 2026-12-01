@@ -116,4 +116,4 @@ tests/parse.fixtures.ts         解析測試訊息集
 2. **Vercel**：匯入這個 repo，在專案設定填入 `.env.example` 列的四個環境變數，部署。
 3. **LINE Developers Console**：Webhook URL 填 `https://<你的網域>/api/line/webhook`，打開「Use webhook」，按 Verify 確認回應 200。
 4. **LINE Official Account Manager**：關閉自動回應訊息，打開「接受邀請加入群組或多人聊天室」。
-5. 建一個群組，邀請伴侶和分帳君加入。bot 會先問「沒講怎麼分的時候，要怎麼處理？」，兩個人再各傳一則訊息就可以開始記帳。
+5. 建一個群組，邀請伴侶和記帳君加入。bot 會先問「沒講怎麼分的時候，要怎麼處理？」，兩個人再各傳一則訊息就可以開始記帳。

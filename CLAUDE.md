@@ -1,4 +1,4 @@
-# 分帳君（LINE 情侶記帳 bot）
+# 記帳君（LINE 情侶記帳 bot）
 
 完整規格在 `docs/spec.md`。規格與本檔衝突時，以本檔為準（本檔記錄規格書之後才定的事）。
 
@@ -9,7 +9,7 @@
 
 ## 已經定案的事
 
-- LINE 官方帳號名稱：分帳君。Messaging API 已啟用，自動回應與歡迎訊息已關閉。
+- LINE 官方帳號名稱：記帳君（原名分帳君）。Messaging API 已啟用，自動回應與歡迎訊息已關閉。
 - LLM：OpenAI 的 GPT-6 Luna（目前最便宜的一檔）。模型 ID 請對照 OpenAI 官方模型列表確認，不要憑印象寫；
   用結構化輸出（JSON schema）。`lib/parse.ts` 要寫成可抽換的介面，換模型或換供應商只改一個檔案。
 - 資料庫：標準 Postgres，不使用 Supabase 或 Neon 專屬功能，兩家都要能接。

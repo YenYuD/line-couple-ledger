@@ -1,3 +1,3 @@
 export default function Home() {
-  return <main style={{ padding: 24 }}>分帳君：把我加進 LINE 群組就能開始記帳。</main>;
+  return <main style={{ padding: 24 }}>記帳君：加我好友記自己的帳，或把我加進兩個人的 LINE 群組一起分帳。</main>;
 }
