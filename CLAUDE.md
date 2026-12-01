@@ -14,8 +14,7 @@
   用結構化輸出（JSON schema）。`lib/parse.ts` 要寫成可抽換的介面，換模型或換供應商只改一個檔案。
 - 資料庫：標準 Postgres，不使用 Supabase 或 Neon 專屬功能，兩家都要能接。
 - 部署：Next.js Route Handler，部署在 Vercel。
-- 沒講分法時依帳本的 `default_split` 設定處理（half 一律對半／ask 每次問；null 當作 ask）。
-  作者自己的帳本會選 half。
+- 沒講分法時依帳本的 `default_split` 設定處理（half 一律對半／ask 每次問／own 算付款人自己的；null 當作 ask）。
 - 記帳、刪除、修改的回覆不顯示差額；只有「結算」和還款的回覆顯示差額。
 - 範圍：做到規格書的 M2（第一版），另外加做了一對一的個人帳本與月報圖表（2026-11-30 決定，見 `docs/decisions.md`）。
   其他第二批、第三批的功能不要做。

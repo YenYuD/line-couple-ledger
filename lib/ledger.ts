@@ -6,7 +6,7 @@
 import type { Db } from './db';
 import type { Shares } from './split';
 
-export type DefaultSplit = 'half' | 'ask';
+export type DefaultSplit = 'half' | 'ask' | 'own';
 export type Ledger = { id: string; defaultSplit: DefaultSplit | null };
 export type Member = { userId: string; displayName: string };
 

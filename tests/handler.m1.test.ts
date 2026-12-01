@@ -19,6 +19,7 @@ describe('初始設定', () => {
         buttons: [
           { label: '一律對半', data: 'setting:default_split:half' },
           { label: '每次問我', data: 'setting:default_split:ask' },
+          { label: '算自己的', data: 'setting:default_split:own' },
         ],
       },
     ]);

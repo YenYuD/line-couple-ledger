@@ -152,3 +152,95 @@ describe('月報卡片的排版', () => {
     expect(twoWeeks.indexOf('各分類')).toBeLessThan(twoWeeks.indexOf('每週花費'));
   });
 });
+
+describe('沒講分法：帳本設為「算自己的」', () => {
+  beforeEach(async () => {
+    await s.bothSayHi();
+    expect(texts(await s.tap('setting:default_split:own'))).toEqual([MSG.settingOwn]);
+  });
+
+  it('直接記成付款人自己全額負擔，不影響結算，可以改分法', async () => {
+    const reply = await s.send(EMILY, '晚餐 480');
+    expect(texts(reply)).toEqual(['已記：晚餐 480\nEmily 付，算 Emily 的']);
+    expect(reply).toMatchObject([{ buttons: [{ label: '改分法' }, { label: '刪除' }] }]);
+    expect(await s.entries()).toMatchObject([{ status: 'confirmed', payer_id: EMILY, shares: { [EMILY]: 480 } }]);
+    expect(texts(await s.send(EMILY, '結算'))[0]).toContain('目前沒有差額');
+  });
+
+  it('幫對方記（他付的）：算他自己的', async () => {
+    await s.send(EMILY, '他剛付了停車費 100');
+    expect(await s.entries()).toMatchObject([{ payer_id: BOB, shares: { [BOB]: 100 } }]);
+  });
+
+  it('有講分法時照講的分', async () => {
+    await s.send(EMILY, '晚餐 480 對半');
+    expect(await s.entries()).toMatchObject([{ shares: { [EMILY]: 240, [BOB]: 240 } }]);
+  });
+
+  it('月報：算自己的那筆只算進自己花的，不算共同開銷', async () => {
+    await s.send(EMILY, '飲料 65');
+    await s.send(EMILY, '晚餐 480 對半');
+    expect(texts(await s.send(EMILY, '報表'))[0]).toContain('Emily 花了 305、Bob 花了 240\n共同開銷 480');
+  });
+});
+
+describe('月報卡：點名字看個人的分類，點分類看明細', () => {
+  type ReportReply = { card?: { rows?: { label: string; data?: string }[]; categories: { name: string; data?: string }[] } };
+  const rowData = (reply: unknown[], label: string) => (reply[0] as ReportReply).card?.rows?.find((r) => r.label === label)?.data ?? '';
+  const categoryData = (reply: unknown[], name: string) => (reply[0] as ReportReply).card?.categories.find((c) => c.name === name)?.data ?? '';
+
+  beforeEach(async () => {
+    await s.bothSayHi();
+    await s.tap('setting:default_split:half');
+    await s.send(EMILY, '晚餐 480'); // 對半
+    await s.send(EMILY, '午餐 120 自己的'); // Emily 自己的
+    await s.send(BOB, '幫他買耳機 1200'); // Bob 付、算 Emily 的
+    await s.send(BOB, '昨天的計程車 250'); // 對半，11/29
+  });
+
+  it('點分類：列出那個分類的每一筆、誰付、怎麼分', async () => {
+    const report = await s.send(EMILY, '報表');
+    expect(texts(await s.tap(categoryData(report, '餐飲')))).toEqual([
+      '11 月餐飲：600（2 筆）\n11/30 晚餐 480｜Emily 付，各 240\n11/30 午餐 120｜Emily 付，算 Emily 的',
+    ]);
+    expect(texts(await s.tap(categoryData(report, '交通')))).toEqual(['11 月交通：250（1 筆）\n11/29 計程車 250｜Bob 付，各 125']);
+  });
+
+  it('點名字：那個人自己負擔的分類；再點分類是他的明細', async () => {
+    const report = await s.send(EMILY, '報表');
+    const mine = await s.tap(rowData(report, 'Emily 花了'));
+    expect(texts(mine)).toEqual(['11 月 Emily 的花費：1,685（4 筆）\n日用品 1,200、餐飲 360、交通 125\n日用品佔 71%']);
+    expect(mine).toMatchObject([{ card: { kind: 'report', title: '11 月 Emily 的花費', total: 1685 } }]);
+    expect((mine[0] as ReportReply).card?.rows).toBeUndefined();
+    expect(texts(await s.tap(categoryData(mine, '餐飲')))).toEqual([
+      '11 月 Emily 的餐飲：360（2 筆）\n11/30 晚餐 240（總額 480）\n11/30 午餐 120',
+    ]);
+
+    const his = await s.tap(rowData(report, 'Bob 花了'));
+    expect(texts(his)).toEqual(['11 月 Bob 的花費：365（2 筆）\n餐飲 240、交通 125\n餐飲佔 66%']);
+  });
+
+  it('「共同開銷」那一列不能點；卡片上有提示', async () => {
+    const report = await s.send(EMILY, '報表');
+    expect(rowData(report, '共同開銷')).toBe('');
+    const json = JSON.stringify(toLineMessages(report));
+    expect(json).toContain('點名字看個人的分類，點分類看明細');
+    expect(json).toContain(`report:2026-11:who:${EMILY}`);
+    expect(json).toContain('report:2026-11:cat:餐飲');
+  });
+
+  it('不認得的人、沒有記錄的分類', async () => {
+    expect(await s.tap('report:2026-11:who:U-nobody')).toEqual([]);
+    expect(await s.tap('report:2026-11:cat:餐飲:U-nobody')).toEqual([]);
+    expect(texts(await s.tap('report:2026-11:cat:旅遊'))).toEqual(['11 月旅遊：沒有記錄']);
+  });
+
+  it('個人帳本：點分類看明細，不寫誰付', async () => {
+    await s.dm(EMILY, '晚餐 480');
+    await s.dm(EMILY, '飲料 65');
+    const report = await s.dm(EMILY, '報表');
+    expect(texts(await s.dmTap(EMILY, categoryData(report, '餐飲')))).toEqual(['11 月餐飲：545（2 筆）\n11/30 晚餐 480\n11/30 飲料 65']);
+    // 群組的記錄不會出現在個人帳本的明細裡。
+    expect(texts(await s.dmTap(EMILY, 'report:2026-11:cat:日用品'))).toEqual(['11 月日用品：沒有記錄']);
+  });
+});
