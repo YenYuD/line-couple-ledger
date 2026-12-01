@@ -74,3 +74,28 @@ export function reportInsight(report: MonthReport): string {
 export function monthNumber(month: string): number {
   return Number(month.slice(5, 7));
 }
+
+const isCounted = (entry: ReportEntry, month: string) =>
+  entry.kind === 'expense' && entry.status === 'confirmed' && entry.occurredOn.startsWith(`${month}-`);
+
+/**
+ * 只看某個人負擔的部分：每筆的金額換成他的分攤，他沒有分攤的拿掉。
+ * 結果可以直接交給 monthReport，得到「他的」分類與每週花費。
+ */
+export function entriesFor<T extends ReportEntry>(entries: T[], userId: string): T[] {
+  const result: T[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== 'expense' || entry.status !== 'confirmed') continue;
+    const shares = entry.shares ?? { [entry.payerId]: entry.amount };
+    const share = shares[userId] ?? 0;
+    if (share > 0) result.push({ ...entry, amount: share, shares: { [userId]: share } });
+  }
+  return result;
+}
+
+/** 某個月某個分類的明細，日期舊的在前。沒有分類的記錄算在「其他」。 */
+export function categoryEntries<T extends ReportEntry>(entries: T[], month: string, category: string): T[] {
+  return entries
+    .filter((entry) => isCounted(entry, month) && (entry.category ?? '其他') === category)
+    .sort((a, b) => a.occurredOn.localeCompare(b.occurredOn));
+}
