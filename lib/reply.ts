@@ -39,7 +39,8 @@ export type ReportCard = {
 };
 export type OutMessage =
   /** about：這則回覆正在談的那筆記錄的 id（用來避免待確認提醒重複提到同一筆）。 */
-  | { type: 'text'; text: string; about?: string }
+  /** leave：回覆送出後，bot 離開這個群組或聊天室（由 webhook 執行）。 */
+  | { type: 'text'; text: string; about?: string; leave?: true }
   | { type: 'buttons'; text: string; buttons: OutButton[]; card?: Card };
 
 export const text = (t: string, about?: string): OutMessage =>
@@ -396,7 +397,9 @@ type EntryLike = {
 export const MSG = {
   notUnderstood: '我沒看懂，可以再說一次嗎？例如：晚餐 480',
   timeout: '處理逾時，請再傳一次',
-  onlyTwo: '這本帳目前只支援兩個人，所以我不會處理第三個人的訊息',
+  tooManyPeople:
+    '我只能在兩個人的群組記帳，所以先離開這個群組了。之前的記錄都還在：群組恢復成兩個人後再邀請我，就能接著用。\n想記自己的帳，可以加我好友，私訊「午餐 120」。',
+  llmDown: 'AI 服務暫時無法使用，這則訊息沒有處理。請稍後再傳一次',
   noSender: '我認不出這則訊息是誰傳的，請更新 LINE 後再試一次',
   outsideGroup:
     '我是記帳君，要在群組裡才能記帳。請建一個群組，把你、另一半和我加進去，然後直接傳「晚餐 480」這樣的訊息。',

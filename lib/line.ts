@@ -24,6 +24,10 @@ export interface LineApi {
   getGroupMemberName(groupId: string, userId: string): Promise<string | null>;
   /** 取得加了好友的使用者的顯示名稱（一對一聊天用）；拿不到時回 null。 */
   getUserName(userId: string): Promise<string | null>;
+  /** 群組人數（不含 bot 自己）；拿不到時回 null。 */
+  getGroupMemberCount(groupId: string): Promise<number | null>;
+  /** 離開群組或多人聊天室。 */
+  leave(kind: 'group' | 'room', id: string): Promise<void>;
   /** 用 reply token 回覆。token 只能用一次，所以同一事件的訊息要一次送完（最多 5 則）。 */
   reply(replyToken: string, messages: OutMessage[]): Promise<void>;
 }
@@ -50,6 +54,20 @@ export function createLineApi(channelAccessToken: string): LineApi {
         console.error('取得使用者名稱失敗', error);
         return null;
       }
+    },
+    async getGroupMemberCount(groupId) {
+      try {
+        // GET /v2/bot/group/{groupId}/members/count：回傳的人數不含官方帳號自己。
+        const { count } = await client.getGroupMemberCount(groupId);
+        return typeof count === 'number' ? count : null;
+      } catch (error) {
+        console.error('取得群組人數失敗', error);
+        return null;
+      }
+    },
+    async leave(kind, id) {
+      if (kind === 'group') await client.leaveGroup(id);
+      else await client.leaveRoom(id);
     },
     async reply(replyToken, messages) {
       if (messages.length === 0) return;

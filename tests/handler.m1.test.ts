@@ -88,11 +88,11 @@ describe('成員登記', () => {
     ]);
   });
 
-  it('第三個人的訊息不處理，回覆說明只支援兩人', async () => {
+  it('第三個人的訊息不處理：說明只支援兩人並離開群組', async () => {
     await s.bothSayHi();
     const before = s.parser.calls.length;
-    expect(texts(await s.send('U-carol', '晚餐 480 對半'))).toEqual([MSG.onlyTwo]);
-    expect(texts(await s.tap('setting:default_split:half', 'U-carol'))).toEqual([MSG.onlyTwo]);
+    expect(await s.send('U-carol', '晚餐 480 對半')).toEqual([{ type: 'text', text: MSG.tooManyPeople, leave: true }]);
+    expect(await s.tap('setting:default_split:half', 'U-carol')).toEqual([{ type: 'text', text: MSG.tooManyPeople, leave: true }]);
     expect(await s.entries()).toEqual([]);
     expect(await s.db.query('select count(*)::int as n from members')).toEqual([{ n: 2 }]);
     expect(s.parser.calls.length).toBe(before);
@@ -493,7 +493,7 @@ describe('多帳本隔離與群組以外的訊息', () => {
       { type: 'message', replyToken: 'rt', source: { type: 'room', roomId: 'R1', userId: EMILY }, message: { type: 'text', text: '晚餐 480' } },
       s.deps,
     );
-    expect(texts(reply)).toEqual([MSG.outsideGroup]);
+    expect(reply).toEqual([{ type: 'text', text: MSG.outsideGroup, leave: true }]);
     expect(await s.db.query('select id from ledgers')).toEqual([]);
     expect(s.parser.calls).toHaveLength(0);
   });

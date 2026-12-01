@@ -52,10 +52,22 @@ async function processEvent(event: LineEvent, deps: WebhookDeps): Promise<void> 
     if (event.replyToken && messages.length > 0) {
       await deps.line.reply(event.replyToken, messages);
     }
+    if (messages.some((m) => m.type === 'text' && m.leave)) await leaveQuietly(event, deps);
   } catch (error) {
     console.error('處理事件失敗', { type: event.type, eventId }, error);
     if (eventId) await unmarkEvent(deps.db, eventId).catch(() => {});
     await replyQuietly(event, deps, ERROR_REPLY);
+  }
+}
+
+/** 離開群組或聊天室。失敗只記 log：回覆已經送出，下一則訊息進來時會再試一次。 */
+async function leaveQuietly(event: LineEvent, deps: WebhookDeps): Promise<void> {
+  const source = event.source;
+  try {
+    if (source?.type === 'group' && source.groupId) await deps.line.leave('group', source.groupId);
+    else if (source?.type === 'room' && source.roomId) await deps.line.leave('room', source.roomId);
+  } catch (error) {
+    console.error('離開群組失敗', error);
   }
 }
 
