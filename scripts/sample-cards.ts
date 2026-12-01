@@ -58,6 +58,25 @@ export const sampleCards: Record<string, OutMessage> = {
     { month: '2026-11', total: 120, count: 1, spent: { 'U-a': 120 }, shared: 0, weeks: [0, 0, 0, 120], categories: [{ name: '餐飲', amount: 120 }] },
     null,
   ),
+  reportPerson: reportMessage(
+    {
+      month: '2026-11',
+      total: 6800,
+      count: 18,
+      spent: { 'U-a': 6800 },
+      shared: 0,
+      weeks: [1500, 1800, 1400, 2100],
+      categories: [
+        { name: '餐飲', amount: 3400 },
+        { name: '日用品', amount: 1700 },
+        { name: '娛樂', amount: 1100 },
+        { name: '交通', amount: 600 },
+      ],
+    },
+    members,
+    members[0],
+    'https://example.com',
+  ),
   reportEmpty: reportMessage({ month: '2026-11', total: 0, count: 0, spent: {}, shared: 0, weeks: [0, 0, 0, 0], categories: [] }, null),
   personalEntry: personalEntryMessage({ ...lunch, category: '餐飲', occurredOn: '2026-11-29' }, today),
   entryWithNotes: (() => {

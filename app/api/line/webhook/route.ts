@@ -31,6 +31,7 @@ function getDeps(): WebhookDeps {
 export async function POST(request: Request): Promise<Response> {
   const rawBody = await request.text();
   const signature = request.headers.get('x-line-signature');
-  const { status } = await processWebhook(rawBody, signature, getDeps());
+  // LINE 是用正式網域打這支 webhook，所以圓餅圖圖片的網址跟著這個請求的網域走。
+  const { status } = await processWebhook(rawBody, signature, { ...getDeps(), baseUrl: new URL(request.url).origin });
   return new Response(null, { status });
 }

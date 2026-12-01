@@ -1,6 +1,7 @@
 import type { messagingApi } from '@line/bot-sdk';
 import type { Balance, SharedSummary } from './balance';
 import { monthDay } from './dates';
+import { PIE_MAX_PARTS, pieColor, pieUrl } from './pie';
 import { monthNumber, reportInsight, type MonthReport } from './report';
 
 /**
@@ -31,10 +32,12 @@ export type ReportCard = {
   title: string;
   total: number;
   /** 兩人帳本：每個人花了多少、共同開銷多少。有這個就不顯示大大的總額。 */
+  /** data：點這一列時送出的 postback（看那個人自己的分類）。 */
   rows?: { label: string; amount: number; data?: string }[];
   weeks: number[];
-  /** data：點這一列時送出的 postback（看明細）。 */
-  categories: { name: string; amount: number; data?: string }[];
+  categories: { name: string; amount: number }[];
+  /** 圓餅圖圖片的網址。有的話分類改用圓餅圖加圖例，不畫橫條。 */
+  pie?: string;
   /** 提示哪裡可以點。 */
   hint?: string;
   note: string;
@@ -157,12 +160,11 @@ function tap(data: string | undefined, label: string): { action?: messagingApi.P
 }
 
 /** 一個分類一列：名稱、金額、佔最大分類多少的橫條。 */
-function categoryRow(category: { name: string; amount: number; data?: string }, max: number): Flex {
+function categoryRow(category: { name: string; amount: number }, max: number): Flex {
   return {
     type: 'box',
     layout: 'vertical',
     spacing: 'xs',
-    ...tap(category.data, category.name),
     contents: [
       {
         type: 'box',
@@ -187,6 +189,22 @@ function categoryRow(category: { name: string; amount: number; data?: string }, 
           },
         ],
       },
+    ],
+  };
+}
+
+/** 圓餅圖的圖例：顏色點、名稱、佔比、金額。顏色順序跟圖片一致。 */
+function legendRow(category: { name: string; amount: number }, index: number, total: number): Flex {
+  return {
+    type: 'box',
+    layout: 'horizontal',
+    alignItems: 'center',
+    spacing: 'md',
+    contents: [
+      { type: 'box', layout: 'vertical', width: '10px', height: '10px', cornerRadius: '5px', backgroundColor: pieColor(index), flex: 0, contents: [] },
+      t(category.name, { flex: 1 }),
+      t(`${Math.round((category.amount / Math.max(total, 1)) * 100)}%`, { flex: 0, color: C.muted, size: 'xs', wrap: false }),
+      t(nt(category.amount), { align: 'end', flex: 0, wrap: false }),
     ],
   };
 }
@@ -258,8 +276,13 @@ function reportBody(card: ReportCard): Flex[] {
 
   contents.push({ type: 'separator', color: C.line });
   contents.push(t('各分類', { size: 'xs', color: C.muted }));
-  const maxCategory = Math.max(...card.categories.map((c) => c.amount), 1);
-  for (const category of card.categories) contents.push(categoryRow(category, maxCategory));
+  if (card.pie) {
+    contents.push({ type: 'image', url: card.pie, size: '60%', aspectRatio: '1:1', aspectMode: 'fit', align: 'center' });
+    card.categories.forEach((category, index) => contents.push(legendRow(category, index, card.total)));
+  } else {
+    const maxCategory = Math.max(...card.categories.map((c) => c.amount), 1);
+    for (const category of card.categories) contents.push(categoryRow(category, maxCategory));
+  }
 
   if (card.weeks.filter((amount) => amount > 0).length > 1) {
     contents.push({ type: 'separator', color: C.line });
@@ -543,7 +566,7 @@ export function personalEntryMessage(entry: EntryLike & { category?: string | nu
  *   11 月個人花費：9,795（4 筆）
  *   居住 9,000、餐飲 545
  */
-export function reportMessage(report: MonthReport, members: Person[] | null, focus?: Person): OutMessage {
+export function reportMessage(report: MonthReport, members: Person[] | null, focus?: Person, baseUrl?: string): OutMessage {
   const m = monthNumber(report.month);
   const title = focus ? `${m} 月 ${focus.displayName} 的花費` : `${m} 月${members ? '報表' : '個人花費'}`;
   if (report.count === 0) {
@@ -557,11 +580,8 @@ export function reportMessage(report: MonthReport, members: Person[] | null, foc
   }
   const note = reportInsight(report);
   const categoryText = report.categories.map((c) => `${c.name} ${fmt(c.amount)}`).join('、');
-  // 點分類看明細；兩人帳本的總表另外可以點名字，看那個人自己的分類。
-  const categories = report.categories.map((c) => ({
-    ...c,
-    data: `report:${report.month}:cat:${c.name}${focus ? `:${focus.userId}` : ''}`,
-  }));
+  // 兩人帳本的總表可以點名字，看那個人自己的分類。
+  const categories = report.categories;
   const rows =
     members && !focus
       ? [
@@ -583,43 +603,18 @@ export function reportMessage(report: MonthReport, members: Person[] | null, foc
       ]
     : [`${title}：${fmt(report.total)}（${report.count} 筆）`, categoryText, note];
   const baseText = lines.filter(Boolean).join('\n');
-  const hint = rows ? '點名字看個人的分類，點分類看明細' : '點分類看明細';
+  const hint = rows ? '點名字看個人的分類' : undefined;
+  // 圓餅圖只用在個人的分類卡。圖片必須是 https；分類超過七種時顏色對不上，就不畫。
+  const pie =
+    focus && baseUrl?.startsWith('https://') && categories.length <= PIE_MAX_PARTS
+      ? (pieUrl(baseUrl, categories.map((c) => c.amount)) ?? undefined)
+      : undefined;
   return {
     type: 'buttons',
     text: baseText,
     buttons: [],
-    card: { kind: 'report', title, total: report.total, rows, weeks: report.weeks, categories, hint, note, baseText },
+    card: { kind: 'report', title, total: report.total, rows, weeks: report.weeks, categories, pie, hint, note, baseText },
   };
-}
-
-const DETAIL_MAX_LINES = 30;
-
-/**
- * 某個分類的明細（純文字）：
- *   12 月餐飲：703（3 筆）
- *   12/1 早餐 35｜Bob 付，算 Bob 的
- *   12/1 晚餐 260｜Bob 付，各 130
- * focus：只看某個人負擔的部分，金額是他的分攤，跟總額不同時在後面註明。
- * 個人帳本（members 是 null）不寫誰付、怎麼分。
- */
-export function reportDetailText(
-  month: string,
-  category: string,
-  entries: EntryLike[],
-  members: Person[] | null,
-  focus?: Person,
-): string {
-  const title = `${monthNumber(month)} 月${focus ? ` ${focus.displayName} 的` : ''}${category}`;
-  if (entries.length === 0) return `${title}：沒有記錄`;
-  const amountOf = (entry: EntryLike) => (focus ? (entry.shares?.[focus.userId] ?? 0) : entry.amount);
-  const total = entries.reduce((sum, entry) => sum + amountOf(entry), 0);
-  const lines = entries.slice(0, DETAIL_MAX_LINES).map((entry) => {
-    const head = `${monthDay(entry.occurredOn)} ${entry.item ?? '支出'} ${fmt(amountOf(entry))}`;
-    if (focus) return amountOf(entry) === entry.amount ? head : `${head}（總額 ${fmt(entry.amount)}）`;
-    return members ? `${head}｜${nameOf(members, entry.payerId)} 付，${sharesText(entry, members)}` : head;
-  });
-  if (entries.length > DETAIL_MAX_LINES) lines.push(`…還有 ${entries.length - DETAIL_MAX_LINES} 筆`);
-  return [`${title}：${fmt(total)}（${entries.length} 筆）`, ...lines].join('\n');
 }
 
 export function resplitButton(entryId: string): OutButton {
