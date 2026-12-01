@@ -435,6 +435,7 @@ export const MSG = {
   settingsQuestion: '沒講怎麼分的時候，要怎麼處理？',
   settingHalf: '已設定：沒講怎麼分的時候，一律對半。想改的話傳「設定」',
   settingAsk: '已設定：沒講怎麼分的時候，每次問你們。想改的話傳「設定」',
+  settingOwn: '已設定：沒講怎麼分的時候，算付款人自己的，不用分。要分的話記帳時直接說，例如「晚餐 480 對半」。想改的話傳「設定」',
 } as const;
 
 export function fmt(amount: number): string {
@@ -482,6 +483,7 @@ export function settingsQuestion(): OutMessage {
     buttons: [
       { label: '一律對半', data: 'setting:default_split:half' },
       { label: '每次問我', data: 'setting:default_split:ask' },
+      { label: '算自己的', data: 'setting:default_split:own' },
     ],
   };
 }

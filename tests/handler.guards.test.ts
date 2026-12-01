@@ -152,3 +152,34 @@ describe('月報卡片的排版', () => {
     expect(twoWeeks.indexOf('各分類')).toBeLessThan(twoWeeks.indexOf('每週花費'));
   });
 });
+
+describe('沒講分法：帳本設為「算自己的」', () => {
+  beforeEach(async () => {
+    await s.bothSayHi();
+    expect(texts(await s.tap('setting:default_split:own'))).toEqual([MSG.settingOwn]);
+  });
+
+  it('直接記成付款人自己全額負擔，不影響結算，可以改分法', async () => {
+    const reply = await s.send(EMILY, '晚餐 480');
+    expect(texts(reply)).toEqual(['已記：晚餐 480\nEmily 付，算 Emily 的']);
+    expect(reply).toMatchObject([{ buttons: [{ label: '改分法' }, { label: '刪除' }] }]);
+    expect(await s.entries()).toMatchObject([{ status: 'confirmed', payer_id: EMILY, shares: { [EMILY]: 480 } }]);
+    expect(texts(await s.send(EMILY, '結算'))[0]).toContain('目前沒有差額');
+  });
+
+  it('幫對方記（他付的）：算他自己的', async () => {
+    await s.send(EMILY, '他剛付了停車費 100');
+    expect(await s.entries()).toMatchObject([{ payer_id: BOB, shares: { [BOB]: 100 } }]);
+  });
+
+  it('有講分法時照講的分', async () => {
+    await s.send(EMILY, '晚餐 480 對半');
+    expect(await s.entries()).toMatchObject([{ shares: { [EMILY]: 240, [BOB]: 240 } }]);
+  });
+
+  it('月報：算自己的那筆只算進自己花的，不算共同開銷', async () => {
+    await s.send(EMILY, '飲料 65');
+    await s.send(EMILY, '晚餐 480 對半');
+    expect(texts(await s.send(EMILY, '報表'))[0]).toContain('Emily 花了 305、Bob 花了 240\n共同開銷 480');
+  });
+});

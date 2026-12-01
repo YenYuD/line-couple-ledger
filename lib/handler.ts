@@ -401,6 +401,15 @@ async function recordExpense(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
       });
       return [entryMessage(entry, members, today)];
     }
+    if (ledger.defaultSplit === 'own') {
+      // 帳本設為算自己的：付款人自己全額負擔，不影響差額。回覆一樣附「改分法」按鈕。
+      const entry = await insertEntry(deps.db, ledger.id, {
+        ...base,
+        status: 'confirmed',
+        shares: allShares(payerId, amount),
+      });
+      return [entryMessage(entry, members, today)];
+    }
     // 每次問（或還沒選）：先存成待確認，不計入差額。
     const entry = await insertEntry(deps.db, ledger.id, { ...base, status: 'pending', shares: null });
     return [splitQuestion(entry, members)];
@@ -615,7 +624,7 @@ async function deleteByButton(
 
 // ── 按鈕（postback）────────────────────────────────────
 
-const SETTING = /^setting:default_split:(half|ask)$/;
+const SETTING = /^setting:default_split:(half|ask|own)$/;
 const SPLIT = /^split:([^:]+):(half|payer|other|custom)$/;
 const RESPLIT = /^resplit:([^:]+)$/;
 const DELETE = /^delete:([^:]+):(ask|yes)$/;
@@ -641,9 +650,10 @@ async function handlePostback(
 
   const setting = SETTING.exec(data);
   if (setting) {
-    const value = setting[1] === 'half' ? 'half' : 'ask';
+    const value = setting[1] === 'half' ? 'half' : setting[1] === 'own' ? 'own' : 'ask';
     await setDefaultSplit(deps.db, ledgerId, value);
-    return withReminder(deps, ledgerId, members, [text(value === 'half' ? MSG.settingHalf : MSG.settingAsk)]);
+    const confirm = { half: MSG.settingHalf, ask: MSG.settingAsk, own: MSG.settingOwn }[value];
+    return withReminder(deps, ledgerId, members, [text(confirm)]);
   }
 
   const settleMatch = SETTLE.exec(data);
