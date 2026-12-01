@@ -146,9 +146,87 @@ function extras(full: string, base: string): { before: string; after: string } {
   return { before: full.slice(0, at).trim(), after: full.slice(at + base.length).trim() };
 }
 
-const BAR_MAX_PX = 90;
+const BAR_MAX_PX = 56;
 
-/** 月報的圖：上面四根每週長條（最高的那根用紅色），下面每個分類一條橫條。 */
+/** 一個分類一列：名稱、金額、佔最大分類多少的橫條。 */
+function categoryRow(category: { name: string; amount: number }, max: number): Flex {
+  return {
+    type: 'box',
+    layout: 'vertical',
+    spacing: 'xs',
+    contents: [
+      {
+        type: 'box',
+        layout: 'horizontal',
+        contents: [t(category.name, { flex: 1 }), t(nt(category.amount), { align: 'end', flex: 0, wrap: false })],
+      },
+      {
+        type: 'box',
+        layout: 'vertical',
+        height: '6px',
+        backgroundColor: C.line,
+        cornerRadius: '3px',
+        contents: [
+          {
+            type: 'box',
+            layout: 'vertical',
+            height: '6px',
+            width: `${Math.max(2, Math.round((category.amount / max) * 100))}%`,
+            backgroundColor: C.navy,
+            cornerRadius: '3px',
+            contents: [],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/** 四根每週長條，每根上面寫金額；最高的那根用紅色。 */
+function weekChart(weeks: number[]): Flex {
+  const max = Math.max(...weeks, 1);
+  const busiest = weeks.indexOf(Math.max(...weeks));
+  return {
+    type: 'box',
+    layout: 'horizontal',
+    spacing: 'md',
+    contents: weeks.map(
+      (amount, index): Box => ({
+        type: 'box',
+        layout: 'vertical',
+        flex: 1,
+        spacing: 'xs',
+        contents: [
+          {
+            type: 'box',
+            layout: 'vertical',
+            height: `${BAR_MAX_PX + 16}px`,
+            justifyContent: 'flex-end',
+            spacing: 'xs',
+            contents: [
+              t(amount > 0 ? fmt(amount) : '–', { size: 'xxs', color: C.muted, align: 'center', wrap: false }),
+              {
+                type: 'box',
+                layout: 'vertical',
+                height: `${amount > 0 ? Math.max(4, Math.round((amount / max) * BAR_MAX_PX)) : 2}px`,
+                backgroundColor: amount === 0 ? C.line : index === busiest ? C.red : C.navy,
+                cornerRadius: '4px',
+                contents: [],
+              },
+            ],
+          },
+          t(`第 ${index + 1} 週`, { size: 'xxs', color: C.muted, align: 'center', wrap: false }),
+        ],
+      }),
+    ),
+  };
+}
+
+/**
+ * 月報的內容，由上到下：
+ * 兩人帳本是每個人花了多少與共同開銷（個人帳本是一個總額）→「各分類」橫條 →「每週花費」長條。
+ * 只有一週有花費時不畫每週長條：只有一根，看不出什麼。
+ */
 function reportBody(card: ReportCard): Flex[] {
   const contents: Flex[] = [t(card.title, { size: 'xs', color: C.muted })];
   if (card.rows && card.total > 0) {
@@ -163,80 +241,20 @@ function reportBody(card: ReportCard): Flex[] {
         ],
       });
     }
-    contents.push({ type: 'separator', color: C.line });
-    contents.push(t('各分類', { size: 'xs', color: C.muted }));
   } else {
     contents.push(t(nt(card.total), { size: 'xxl', weight: 'bold', wrap: false }));
   }
   if (card.total === 0) return [...contents, t(card.note, { color: C.muted })];
 
-  const maxWeek = Math.max(...card.weeks, 1);
-  const busiest = card.weeks.indexOf(Math.max(...card.weeks));
-  contents.push({
-    type: 'box',
-    layout: 'horizontal',
-    spacing: 'md',
-    contents: card.weeks.map(
-      (amount, index): Box => ({
-        type: 'box',
-        layout: 'vertical',
-        flex: 1,
-        spacing: 'sm',
-        contents: [
-          {
-            type: 'box',
-            layout: 'vertical',
-            height: `${BAR_MAX_PX}px`,
-            justifyContent: 'flex-end',
-            contents: [
-              {
-                type: 'box',
-                layout: 'vertical',
-                height: `${amount > 0 ? Math.max(4, Math.round((amount / maxWeek) * BAR_MAX_PX)) : 2}px`,
-                backgroundColor: amount === 0 ? C.line : index === busiest ? C.red : C.navy,
-                cornerRadius: '4px',
-                contents: [],
-              },
-            ],
-          },
-          t(`第 ${index + 1} 週`, { size: 'xxs', color: C.muted, align: 'center', wrap: false }),
-        ],
-      }),
-    ),
-  });
-
+  contents.push({ type: 'separator', color: C.line });
+  contents.push(t('各分類', { size: 'xs', color: C.muted }));
   const maxCategory = Math.max(...card.categories.map((c) => c.amount), 1);
-  for (const category of card.categories) {
-    contents.push({
-      type: 'box',
-      layout: 'vertical',
-      spacing: 'xs',
-      contents: [
-        {
-          type: 'box',
-          layout: 'horizontal',
-          contents: [t(category.name, { flex: 1 }), t(nt(category.amount), { align: 'end', flex: 0, wrap: false })],
-        },
-        {
-          type: 'box',
-          layout: 'vertical',
-          height: '6px',
-          backgroundColor: C.line,
-          cornerRadius: '3px',
-          contents: [
-            {
-              type: 'box',
-              layout: 'vertical',
-              height: '6px',
-              width: `${Math.max(2, Math.round((category.amount / maxCategory) * 100))}%`,
-              backgroundColor: C.navy,
-              cornerRadius: '3px',
-              contents: [],
-            },
-          ],
-        },
-      ],
-    });
+  for (const category of card.categories) contents.push(categoryRow(category, maxCategory));
+
+  if (card.weeks.filter((amount) => amount > 0).length > 1) {
+    contents.push({ type: 'separator', color: C.line });
+    contents.push(t('每週花費', { size: 'xs', color: C.muted }));
+    contents.push(weekChart(card.weeks));
   }
   if (card.note) contents.push(t(card.note, { color: C.muted }));
   return contents;

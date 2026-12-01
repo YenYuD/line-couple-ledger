@@ -114,6 +114,31 @@ function looksLikeCommand(message: string): boolean {
   return /[0-9０-９]|結算|結清|還清|還款|報表|刪|改成|多少|差額|設定/.test(message);
 }
 
+// ── 一則訊息裡有好幾筆 ──────────────────────────────────
+
+const MAX_LINES = 5; // LINE 一次最多回 5 則訊息
+
+type ParsedLine = { parsed: Parsed; rawText: string };
+
+/**
+ * 把訊息交給 LLM。一則訊息裡每行各一筆支出（「早餐 35⏎晚餐 260」）時，每行各解析一次，回傳多筆。
+ * 只有在每一行都帶數字、而且每一行單獨看都是支出時才拆；其他情況整則當一句話（例如第二行是在講分法）。
+ */
+async function parseMessage(
+  deps: HandlerDeps,
+  rawText: string,
+  rest: { today: string; otherName: string; senderName: string },
+): Promise<ParsedLine[]> {
+  const lines = rawText.split('\n').map((line) => line.trim()).filter(Boolean);
+  if (lines.length >= 2 && lines.length <= MAX_LINES && lines.every((line) => /[0-9０-９]/.test(line))) {
+    const each = await Promise.all(
+      lines.map(async (line) => ({ parsed: normalizeParsed(await deps.parser.parse({ text: line, ...rest })), rawText: line })),
+    );
+    if (each.every((one) => one.parsed.intent === 'expense' && one.parsed.amount !== null)) return each;
+  }
+  return [{ parsed: normalizeParsed(await deps.parser.parse({ text: rawText, ...rest })), rawText }];
+}
+
 // ── 一對一聊天：個人帳本 ────────────────────────────────
 // 帳本的 id 就是使用者自己的 userId，成員只有他一個人。每一筆都是自己付、算自己的，
 // 所以沒有分法、結算和還款；能做的是記一筆、刪改上一筆、看月報。
@@ -142,12 +167,11 @@ async function handlePersonalEvent(event: LineEvent, userId: string, deps: Handl
 
   const rawText = event.message.text.trim();
   const today = taipeiToday(deps.now());
-  let parsed: Parsed = CHAT;
+  let parsedLines: ParsedLine[] = [{ parsed: CHAT, rawText }];
   if (rawText.length <= MAX_TEXT_LENGTH) {
     try {
       // 個人帳本沒有「對方」；名字只是讓 prompt 完整。
-      const output = await deps.parser.parse({ text: rawText, today, otherName: '對方', senderName: sender.displayName });
-      parsed = normalizeParsed(output);
+      parsedLines = await parseMessage(deps, rawText, { today, otherName: '對方', senderName: sender.displayName });
     } catch (error) {
       if (error instanceof ParseTimeoutError) return [text(MSG.timeout)];
       // 額度用完、服務中斷等：不是使用者重傳就會好的問題，閒聊不回覆。
@@ -156,7 +180,18 @@ async function handlePersonalEvent(event: LineEvent, userId: string, deps: Handl
     }
   }
 
-  const ctx: Ctx = { deps, ledger, members, sender, other: sender, today, rawText };
+  const replies: OutMessage[] = [];
+  for (const line of parsedLines) {
+    const ctx: Ctx = { deps, ledger, members, sender, other: sender, today, rawText: line.rawText };
+    replies.push(...(await handlePersonalParsed(ctx, line.parsed)));
+  }
+  return replies;
+}
+
+async function handlePersonalParsed(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, today, rawText } = ctx;
+  const userId = ctx.sender.userId;
+  const ledgerId = ctx.ledger.id;
   switch (parsed.intent) {
     case 'expense': {
       if (parsed.amount === null) return [text(MSG.personalHelp)];
@@ -252,17 +287,11 @@ async function handleText(
 
   const today = taipeiToday(deps.now());
   // 太長的訊息當作閒聊，不回覆。
-  let parsed: Parsed = CHAT;
+  let parsedLines: ParsedLine[] = [{ parsed: CHAT, rawText }];
   if (rawText.length <= MAX_TEXT_LENGTH) {
     try {
       // LLM 只收到訊息文字、今天的日期、兩位成員的顯示名稱。
-      const output = await deps.parser.parse({
-        text: rawText,
-        today,
-        otherName: other.displayName,
-        senderName: sender.displayName,
-      });
-      parsed = normalizeParsed(output);
+      parsedLines = await parseMessage(deps, rawText, { today, otherName: other.displayName, senderName: sender.displayName });
     } catch (error) {
       if (error instanceof ParseTimeoutError) return [text(MSG.timeout)];
       console.error('LLM 呼叫失敗', error);
@@ -271,8 +300,11 @@ async function handleText(
     }
   }
 
-  const ctx: Ctx = { deps, ledger, members, sender, other, today, rawText };
-  const messages = await dispatch(ctx, parsed, joinedNote);
+  const messages: OutMessage[] = [];
+  for (const line of parsedLines) {
+    const ctx: Ctx = { deps, ledger, members, sender, other, today, rawText: line.rawText };
+    messages.push(...(await dispatch(ctx, line.parsed, joinedNote)));
+  }
   return withReminder(deps, ledgerId, members, withPrefix(joinedNote, messages));
 }
 
