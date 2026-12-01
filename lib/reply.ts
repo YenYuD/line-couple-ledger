@@ -30,6 +30,8 @@ export type ReportCard = {
   kind: 'report';
   title: string;
   total: number;
+  /** 兩人帳本：每個人花了多少、共同開銷多少。有這個就不顯示大大的總額。 */
+  rows?: { label: string; amount: number }[];
   weeks: number[];
   categories: { name: string; amount: number }[];
   note: string;
@@ -147,10 +149,24 @@ const BAR_MAX_PX = 90;
 
 /** 月報的圖：上面四根每週長條（最高的那根用紅色），下面每個分類一條橫條。 */
 function reportBody(card: ReportCard): Flex[] {
-  const contents: Flex[] = [
-    t(card.title, { size: 'xs', color: C.muted }),
-    t(nt(card.total), { size: 'xxl', weight: 'bold', wrap: false }),
-  ];
+  const contents: Flex[] = [t(card.title, { size: 'xs', color: C.muted })];
+  if (card.rows && card.total > 0) {
+    for (const row of card.rows) {
+      contents.push({
+        type: 'box',
+        layout: 'horizontal',
+        alignItems: 'center',
+        contents: [
+          t(row.label, { flex: 1, color: C.muted }),
+          t(nt(row.amount), { size: 'xl', weight: 'bold', align: 'end', flex: 0, wrap: false }),
+        ],
+      });
+    }
+    contents.push({ type: 'separator', color: C.line });
+    contents.push(t('各分類', { size: 'xs', color: C.muted }));
+  } else {
+    contents.push(t(nt(card.total), { size: 'xxl', weight: 'bold', wrap: false }));
+  }
   if (card.total === 0) return [...contents, t(card.note, { color: C.muted })];
 
   const maxWeek = Math.max(...card.weeks, 1);
@@ -482,14 +498,19 @@ export function personalEntryMessage(entry: EntryLike & { category?: string | nu
 }
 
 /**
- * 月報卡。scope 決定標題：兩人帳本是「共同支出」，個人帳本是「個人花費」。
- * 純文字版本：
- *   11 月共同支出：12,860（8 筆）
- *   餐飲 6,240、日用品 2,980
+ * 月報卡。members 是兩人帳本的成員；個人帳本傳 null。
+ * 兩人帳本的純文字版本：
+ *   11 月報表（8 筆）
+ *   小雨 花了 6,800、阿哲 花了 6,060
+ *   共同開銷 11,200
+ *   各分類：餐飲 6,240、日用品 2,980
  *   餐飲佔 49%，第 4 週花最多
+ * 個人帳本：
+ *   11 月個人花費：9,795（4 筆）
+ *   居住 9,000、餐飲 545
  */
-export function reportMessage(report: MonthReport, scope: 'shared' | 'personal'): OutMessage {
-  const title = `${monthNumber(report.month)} 月${scope === 'shared' ? '共同支出' : '個人花費'}`;
+export function reportMessage(report: MonthReport, members: Person[] | null): OutMessage {
+  const title = `${monthNumber(report.month)} 月${members ? '報表' : '個人花費'}`;
   if (report.count === 0) {
     const baseText = `${title}：還沒有記錄`;
     return {
@@ -500,17 +521,28 @@ export function reportMessage(report: MonthReport, scope: 'shared' | 'personal')
     };
   }
   const note = reportInsight(report);
-  const lines = [
-    `${title}：${fmt(report.total)}（${report.count} 筆）`,
-    report.categories.map((c) => `${c.name} ${fmt(c.amount)}`).join('、'),
-    note,
-  ].filter(Boolean);
-  const baseText = lines.join('\n');
+  const categories = report.categories.map((c) => `${c.name} ${fmt(c.amount)}`).join('、');
+  const rows = members
+    ? [
+        ...members.map((m) => ({ label: `${m.displayName} 花了`, amount: report.spent[m.userId] ?? 0 })),
+        { label: '共同開銷', amount: report.shared },
+      ]
+    : undefined;
+  const lines = rows
+    ? [
+        `${title}（${report.count} 筆）`,
+        rows.slice(0, -1).map((r) => `${r.label} ${fmt(r.amount)}`).join('、'),
+        `共同開銷 ${fmt(report.shared)}`,
+        `各分類：${categories}`,
+        note,
+      ]
+    : [`${title}：${fmt(report.total)}（${report.count} 筆）`, categories, note];
+  const baseText = lines.filter(Boolean).join('\n');
   return {
     type: 'buttons',
     text: baseText,
     buttons: [],
-    card: { kind: 'report', title, total: report.total, weeks: report.weeks, categories: report.categories, note, baseText },
+    card: { kind: 'report', title, total: report.total, rows, weeks: report.weeks, categories: report.categories, note, baseText },
   };
 }
 

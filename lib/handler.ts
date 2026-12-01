@@ -175,7 +175,7 @@ async function showReport(ctx: Ctx, parsed: Parsed, scope: 'shared' | 'personal'
   // 沒指定月份就是這個月；有指定時 LLM 會給那個月的某一天。
   const month = (parsed.date && isValidYmd(parsed.date) ? parsed.date : ctx.today).slice(0, 7);
   const entries = await listConfirmedEntries(ctx.deps.db, ctx.ledger.id);
-  return [reportMessage(monthReport(entries, month, { sharedOnly: scope === 'shared' }), scope)];
+  return [reportMessage(monthReport(entries, month), scope === 'shared' ? ctx.members : null)];
 }
 
 // ── 成員登記 ────────────────────────────────────────────

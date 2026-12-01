@@ -1,4 +1,4 @@
--- 分帳君資料表。標準 Postgres（13 以上），不使用任何供應商專屬功能。
+-- 記帳君資料表。標準 Postgres（13 以上），不使用任何供應商專屬功能。
 -- 可重複執行：全部用 if not exists。
 
 create table if not exists ledgers (

@@ -1,5 +1,5 @@
 /**
- * 月報：某個月花了多少、每週多少、各分類多少。純函式，不碰資料庫。
+ * 月報：某個月每個人花了多少、共同開銷多少、每週多少、各分類多少。純函式，不碰資料庫。
  * 只算已確認的支出；還款、待確認、已刪除都不算。
  */
 import type { Shares } from './split';
@@ -17,26 +17,33 @@ export type ReportEntry = {
 export type MonthReport = {
   /** YYYY-MM */
   month: string;
+  /** 所有支出的總和（共同的加上各自的）。 */
   total: number;
   count: number;
+  /** 每個人實際負擔的金額：自己的花費，加上共同開銷裡自己分攤的部分。加起來等於 total。 */
+  spent: Record<string, number>;
+  /** 共同開銷：付款人自己全額負擔的不算（跟結算卡的定義一致）。 */
+  shared: number;
   /** 第 1～4 週：1–7 日、8–14 日、15–21 日、22 日到月底。 */
   weeks: [number, number, number, number];
   /** 金額大的在前；同額時照名稱排，結果才固定。 */
   categories: { name: string; amount: number }[];
 };
 
-/**
- * sharedOnly：兩人帳本用。付款人自己全額負擔的個人花費不算（跟結算卡的比例條一致）。
- */
-export function monthReport(entries: ReportEntry[], month: string, options: { sharedOnly?: boolean } = {}): MonthReport {
+export function monthReport(entries: ReportEntry[], month: string): MonthReport {
   const weeks: MonthReport['weeks'] = [0, 0, 0, 0];
   const byCategory = new Map<string, number>();
+  const spent: Record<string, number> = {};
   let total = 0;
   let count = 0;
+  let shared = 0;
   for (const entry of entries) {
     if (entry.kind !== 'expense' || entry.status !== 'confirmed') continue;
     if (!entry.occurredOn.startsWith(`${month}-`)) continue;
-    if (options.sharedOnly && (entry.shares?.[entry.payerId] ?? 0) === entry.amount) continue;
+    // 已確認的支出一定有分攤；萬一沒有就當作付款人自己的。
+    const shares = entry.shares ?? { [entry.payerId]: entry.amount };
+    for (const [userId, share] of Object.entries(shares)) spent[userId] = (spent[userId] ?? 0) + share;
+    if ((shares[entry.payerId] ?? 0) !== entry.amount) shared += entry.amount;
     const day = Number(entry.occurredOn.slice(8, 10));
     const week = Math.min(3, Math.floor((day - 1) / 7)) as 0 | 1 | 2 | 3;
     weeks[week] += entry.amount;
@@ -48,7 +55,7 @@ export function monthReport(entries: ReportEntry[], month: string, options: { sh
   const categories = [...byCategory.entries()]
     .map(([name, amount]) => ({ name, amount }))
     .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name, 'zh-Hant'));
-  return { month, total, count, weeks, categories };
+  return { month, total, count, spent, shared, weeks, categories };
 }
 
 /** 一句話的觀察：「餐飲佔 49%，第 4 週花最多」。沒有記錄時是空字串。 */

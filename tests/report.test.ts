@@ -19,7 +19,7 @@ function expense(day: string, amount: number, category: string | null, rest: Par
 
 describe('月報', () => {
   it('沒有記錄時全部是 0', () => {
-    expect(monthReport([], '2026-11')).toEqual({ month: '2026-11', total: 0, count: 0, weeks: [0, 0, 0, 0], categories: [] });
+    expect(monthReport([], '2026-11')).toEqual({ month: '2026-11', total: 0, count: 0, spent: {}, shared: 0, weeks: [0, 0, 0, 0], categories: [] });
     expect(reportInsight(monthReport([], '2026-11'))).toBe('');
   });
 
@@ -82,19 +82,26 @@ describe('月報', () => {
     expect(report).toMatchObject({ total: 100, count: 1 });
   });
 
-  it('sharedOnly：付款人自己全額負擔的個人花費不算；幫對方付的要算', () => {
+  it('每個人花了多少＝自己的花費＋共同開銷裡自己分攤的；共同開銷不含付款人自己全額負擔的', () => {
     const entries = [
-      expense('2026-11-02', 480, '餐飲'),
+      expense('2026-11-02', 480, '餐飲'), // 對半：各 240
       expense('2026-11-03', 120, '餐飲', { shares: { [A]: 120 } }), // A 的個人花費
-      expense('2026-11-04', 1200, '日用品', { shares: { [B]: 1200 } }), // A 幫 B 買
+      expense('2026-11-04', 1200, '日用品', { shares: { [B]: 1200 } }), // A 幫 B 買：算共同帳
+      expense('2026-11-05', 300, '交通', { payerId: B, shares: { [A]: 200, [B]: 100 } }),
     ];
-    expect(monthReport(entries, '2026-11', { sharedOnly: true })).toMatchObject({ total: 1680, count: 2 });
-    expect(monthReport(entries, '2026-11')).toMatchObject({ total: 1800, count: 3 });
+    const report = monthReport(entries, '2026-11');
+    expect(report).toMatchObject({ total: 2100, count: 4, shared: 1980, spent: { [A]: 560, [B]: 1540 } });
+    expect((report.spent[A] ?? 0) + (report.spent[B] ?? 0)).toBe(report.total);
+    expect(report.categories).toEqual([
+      { name: '日用品', amount: 1200 },
+      { name: '餐飲', amount: 600 },
+      { name: '交通', amount: 300 },
+    ]);
   });
 
-  it('個人帳本（只有自己一個人的分攤）不開 sharedOnly 時全部都算', () => {
+  it('個人帳本：全部都是自己花的，沒有共同開銷', () => {
     const entries = [expense('2026-11-03', 120, '餐飲', { shares: { [A]: 120 } })];
-    expect(monthReport(entries, '2026-11').total).toBe(120);
+    expect(monthReport(entries, '2026-11')).toMatchObject({ total: 120, shared: 0, spent: { [A]: 120 } });
   });
 });
 
