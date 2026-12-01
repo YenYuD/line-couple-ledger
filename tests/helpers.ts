@@ -29,6 +29,9 @@ export type FakeLine = LineApi & {
   names: Record<string, string | null>;
   nameLookups: number;
   failNextReply: boolean;
+  /** 群組人數（不含 bot）；null 模擬查不到。 */
+  memberCount: number | null;
+  left: string[];
 };
 
 /** 假的 LINE：記下所有回覆，顯示名稱從 names 查。 */
@@ -38,6 +41,14 @@ export function createFakeLine(names: Record<string, string | null> = {}): FakeL
     names,
     nameLookups: 0,
     failNextReply: false,
+    memberCount: 2,
+    left: [],
+    async getGroupMemberCount() {
+      return fake.memberCount;
+    },
+    async leave(kind, id) {
+      fake.left.push(`${kind}:${id}`);
+    },
     async getGroupMemberName(_groupId, userId) {
       fake.nameLookups += 1;
       return fake.names[userId] ?? null;
@@ -94,16 +105,16 @@ export function directEvent(userId: string, payload: { text?: string; data?: str
   return { ...base, type: 'message', message: { type: 'text', text: payload.text ?? '' } };
 }
 
-export function joinEvent(groupId: string): LineEvent {
+export function joinEvent(groupId: string, type: 'join' | 'memberJoined' = 'join'): LineEvent {
   return {
-    type: 'join',
+    type,
     webhookEventId: nextId('evt'),
     replyToken: nextId('rt'),
     source: { type: 'group', groupId },
   };
 }
 
-export type FakeParser = Parser & { calls: ParseInput[]; table: Record<string, unknown> };
+export type FakeParser = Parser & { calls: ParseInput[]; table: Record<string, unknown>; broken: boolean };
 
 /**
  * 假的 LLM：照表回答，表上沒有的一律 unknown。預設的表就是 parse.fixtures.ts。
@@ -115,9 +126,11 @@ export function createFakeParser(extra: Record<string, unknown> = {}): FakeParse
   const fake: FakeParser = {
     calls: [],
     table,
+    broken: false,
     async parse(input) {
       fake.calls.push(input);
       if (input.text === '__timeout__') throw new ParseTimeoutError();
+      if (fake.broken) throw new Error('429 You have no credits remaining');
       return fake.table[input.text] ?? UNKNOWN;
     },
   };

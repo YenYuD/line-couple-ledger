@@ -73,15 +73,21 @@ export async function handleEvent(event: LineEvent, deps: HandlerDeps): Promise<
   const source = event.source;
   if (source?.type === 'user' && source.userId) return handlePersonalEvent(event, source.userId, deps);
   if (source?.type !== 'group' || !source.groupId) {
-    // 多人聊天室（room）等其他來源：回覆使用說明，不建立帳本。
-    return event.type === 'message' || event.type === 'follow' ? [text(MSG.outsideGroup)] : [];
+    // 多人聊天室（room）等其他來源：回覆使用說明後離開，不建立帳本。
+    const speaks = event.type === 'message' || event.type === 'follow' || event.type === 'join';
+    if (!speaks) return [];
+    return [source?.type === 'room' ? { type: 'text', text: MSG.outsideGroup, leave: true } : text(MSG.outsideGroup)];
   }
   const ledgerId = source.groupId;
 
   switch (event.type) {
     case 'join':
+      if (await isCrowded(deps, ledgerId)) return [LEAVE];
       await ensureLedger(deps.db, ledgerId);
       return [settingsQuestion()];
+    case 'memberJoined':
+      // 兩人群組後來又加了人。
+      return (await isCrowded(deps, ledgerId)) ? [LEAVE] : [];
     case 'message':
       if (event.message?.type !== 'text' || !event.message.text) return [];
       return handleText(deps, ledgerId, source.userId, event.message.text);
@@ -90,6 +96,47 @@ export async function handleEvent(event: LineEvent, deps: HandlerDeps): Promise<
     default:
       return [];
   }
+}
+
+// ── 多人群組保護 ────────────────────────────────────────
+// 這本帳只支援兩個人。群組超過兩人時說明一次就離開，不讓每則訊息都送去 LLM。
+
+const LEAVE: OutMessage = { type: 'text', text: MSG.tooManyPeople, leave: true };
+
+/** 群組人數（不含 bot）超過兩人。查不到人數時當作沒有超過，照常運作。 */
+async function isCrowded(deps: HandlerDeps, groupId: string): Promise<boolean> {
+  const count = await deps.line.getGroupMemberCount(groupId);
+  return count !== null && count > MAX_MEMBERS;
+}
+
+/** LLM 壞掉時用來判斷要不要回覆：有數字或像指令的才回，閒聊不吵人。 */
+function looksLikeCommand(message: string): boolean {
+  return /[0-9０-９]|結算|結清|還清|還款|報表|刪|改成|多少|差額|設定/.test(message);
+}
+
+// ── 一則訊息裡有好幾筆 ──────────────────────────────────
+
+const MAX_LINES = 5; // LINE 一次最多回 5 則訊息
+
+type ParsedLine = { parsed: Parsed; rawText: string };
+
+/**
+ * 把訊息交給 LLM。一則訊息裡每行各一筆支出（「早餐 35⏎晚餐 260」）時，每行各解析一次，回傳多筆。
+ * 只有在每一行都帶數字、而且每一行單獨看都是支出時才拆；其他情況整則當一句話（例如第二行是在講分法）。
+ */
+async function parseMessage(
+  deps: HandlerDeps,
+  rawText: string,
+  rest: { today: string; otherName: string; senderName: string },
+): Promise<ParsedLine[]> {
+  const lines = rawText.split('\n').map((line) => line.trim()).filter(Boolean);
+  if (lines.length >= 2 && lines.length <= MAX_LINES && lines.every((line) => /[0-9０-９]/.test(line))) {
+    const each = await Promise.all(
+      lines.map(async (line) => ({ parsed: normalizeParsed(await deps.parser.parse({ text: line, ...rest })), rawText: line })),
+    );
+    if (each.every((one) => one.parsed.intent === 'expense' && one.parsed.amount !== null)) return each;
+  }
+  return [{ parsed: normalizeParsed(await deps.parser.parse({ text: rawText, ...rest })), rawText }];
 }
 
 // ── 一對一聊天：個人帳本 ────────────────────────────────
@@ -120,19 +167,31 @@ async function handlePersonalEvent(event: LineEvent, userId: string, deps: Handl
 
   const rawText = event.message.text.trim();
   const today = taipeiToday(deps.now());
-  let parsed: Parsed = CHAT;
+  let parsedLines: ParsedLine[] = [{ parsed: CHAT, rawText }];
   if (rawText.length <= MAX_TEXT_LENGTH) {
     try {
       // 個人帳本沒有「對方」；名字只是讓 prompt 完整。
-      const output = await deps.parser.parse({ text: rawText, today, otherName: '對方', senderName: sender.displayName });
-      parsed = normalizeParsed(output);
+      parsedLines = await parseMessage(deps, rawText, { today, otherName: '對方', senderName: sender.displayName });
     } catch (error) {
       if (error instanceof ParseTimeoutError) return [text(MSG.timeout)];
-      throw error;
+      // 額度用完、服務中斷等：不是使用者重傳就會好的問題，閒聊不回覆。
+      console.error('LLM 呼叫失敗', error);
+      return looksLikeCommand(rawText) ? [text(MSG.llmDown)] : [];
     }
   }
 
-  const ctx: Ctx = { deps, ledger, members, sender, other: sender, today, rawText };
+  const replies: OutMessage[] = [];
+  for (const line of parsedLines) {
+    const ctx: Ctx = { deps, ledger, members, sender, other: sender, today, rawText: line.rawText };
+    replies.push(...(await handlePersonalParsed(ctx, line.parsed)));
+  }
+  return replies;
+}
+
+async function handlePersonalParsed(ctx: Ctx, parsed: Parsed): Promise<OutMessage[]> {
+  const { deps, today, rawText } = ctx;
+  const userId = ctx.sender.userId;
+  const ledgerId = ctx.ledger.id;
   switch (parsed.intent) {
     case 'expense': {
       if (parsed.amount === null) return [text(MSG.personalHelp)];
@@ -208,7 +267,7 @@ async function handleText(
   if (!userId) return [text(MSG.noSender)];
 
   const registration = await registerMember(deps, ledgerId, userId);
-  if (registration.status === 'full') return [text(MSG.onlyTwo)];
+  if (registration.status === 'full') return [LEAVE];
   const { members } = registration;
   const sender = members.find((m) => m.userId === userId);
   if (!sender) return [text(MSG.noSender)];
@@ -228,25 +287,24 @@ async function handleText(
 
   const today = taipeiToday(deps.now());
   // 太長的訊息當作閒聊，不回覆。
-  let parsed: Parsed = CHAT;
+  let parsedLines: ParsedLine[] = [{ parsed: CHAT, rawText }];
   if (rawText.length <= MAX_TEXT_LENGTH) {
     try {
       // LLM 只收到訊息文字、今天的日期、兩位成員的顯示名稱。
-      const output = await deps.parser.parse({
-        text: rawText,
-        today,
-        otherName: other.displayName,
-        senderName: sender.displayName,
-      });
-      parsed = normalizeParsed(output);
+      parsedLines = await parseMessage(deps, rawText, { today, otherName: other.displayName, senderName: sender.displayName });
     } catch (error) {
       if (error instanceof ParseTimeoutError) return [text(MSG.timeout)];
-      throw error;
+      console.error('LLM 呼叫失敗', error);
+      if (looksLikeCommand(rawText)) return [text(`${joinedNote}${MSG.llmDown}`)];
+      return joinedNote ? [text(joinedNote)] : [];
     }
   }
 
-  const ctx: Ctx = { deps, ledger, members, sender, other, today, rawText };
-  const messages = await dispatch(ctx, parsed, joinedNote);
+  const messages: OutMessage[] = [];
+  for (const line of parsedLines) {
+    const ctx: Ctx = { deps, ledger, members, sender, other, today, rawText: line.rawText };
+    messages.push(...(await dispatch(ctx, line.parsed, joinedNote)));
+  }
   return withReminder(deps, ledgerId, members, withPrefix(joinedNote, messages));
 }
 
@@ -575,7 +633,7 @@ async function handlePostback(
   let members: Member[];
   if (userId) {
     const registration = await registerMember(deps, ledgerId, userId);
-    if (registration.status === 'full') return [text(MSG.onlyTwo)];
+    if (registration.status === 'full') return [LEAVE];
     members = registration.members;
   } else {
     members = await getMembers(deps.db, ledgerId);
