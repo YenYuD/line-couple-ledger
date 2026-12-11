@@ -3,6 +3,8 @@
 
 LINE 上的記帳 bot，用口語記帳。加好友私訊它是你自己的個人帳本；把它加進兩個人的群組，就是共同帳本，它會追蹤誰墊了多少，傳「結算」時回答差額。
 
+**加好友試用：** LINE ID [`@960cvqqy`](https://line.me/R/ti/p/@960cvqqy)（用手機點連結，或在 LINE 搜尋 ID 時連同 `@` 一起輸入）
+
 - 完整規格：[`docs/spec.md`](docs/spec.md)
 - 規格之後定的事與工作方式：[`CLAUDE.md`](CLAUDE.md)
 
